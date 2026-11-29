@@ -1,5 +1,6 @@
 export type Awaitable<T> = T | PromiseLike<T>;
 export type Actor = Readonly<{ id: string; type?: string }>;
+// Validation uses a structural protocol with no schema dependency.
 export type StandardSchema<T = unknown, Input = unknown> = {
 	readonly "~standard": {
 		readonly version: 1;
@@ -13,6 +14,7 @@ export type StandardSchema<T = unknown, Input = unknown> = {
 		>;
 	};
 };
+// Parsed output may differ from the raw command input.
 export type OutputOf<T> = T extends undefined
 	? undefined
 	: T extends StandardSchema<infer Output>
@@ -35,6 +37,7 @@ export type InputOf<T> = T extends undefined
 				: T extends (input: infer Input) => unknown
 					? Input
 					: unknown;
+// Protected keys stay forbidden even on otherwise partial patches.
 export type Patch<Row, Protected extends keyof Row = never> = Readonly<
 	Partial<Omit<Row, Protected>> & { [Key in Protected]?: never }
 >;
@@ -48,6 +51,7 @@ export type SaveContext<Row, Tx, Id, State extends string> = {
 	readonly patch: Patch<Row> | undefined;
 };
 
+// Each execution borrows its row, input, actor, and transaction.
 export interface Context<Row, Input, Tx, Id, State extends string> {
 	readonly tx: Tx;
 	readonly id: Id;
@@ -60,6 +64,7 @@ export interface Context<Row, Input, Tx, Id, State extends string> {
 	readonly now: Date;
 }
 
+// The audit payload belongs to the application and stays unchanged.
 export type AuditContext<Tx, Entry> = {
 	readonly tx: Tx;
 	readonly entry: Entry;
@@ -81,6 +86,7 @@ export type Command<Event extends string, Input, Id, AuditEntryContext = never, 
 	readonly id: Id;
 	readonly event: Event;
 	readonly actor: Actor;
+	// With no typed hook, Entry defaults to never and disables auditing.
 	readonly auditEntry?: [Entry] extends [never]
 		? never
 		: (context: AuditEntryContext) => Awaitable<Entry>;

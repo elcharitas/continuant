@@ -1,6 +1,8 @@
+// Compile-only fixtures verify inference and expected diagnostics.
 import { defineMachine } from "../src/index.js";
 type Transaction = { readonly kind: "test" };
 type Row = { id: string; status: string; reviewedBy: string; count: number };
+// Declarations keep these checks independent of a database driver.
 declare const database: {
 	lock(tx: Transaction, id: string): Promise<Row | undefined>;
 	save(
@@ -117,6 +119,7 @@ const audited = defineMachine({
 	audit: (_context: { tx: Transaction; entry: Entry }) => {},
 	events: { approve: { from: ["pending"], to: "approved" } },
 });
+// Invalid builders must not widen the writer's accepted payload.
 async function auditTypes(tx: Transaction) {
 	const result = await audited.send(tx, {
 		id: "request",
@@ -172,6 +175,7 @@ async function auditTypes(tx: Transaction) {
 }
 void auditTypes;
 
+// Audit payloads do not require a shared object structure.
 const scalarAudit = defineMachine({
 	name: "scalar",
 	key: "id",

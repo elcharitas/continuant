@@ -323,6 +323,7 @@ describe("persistent transitions", () => {
 
 type AuditRecord = { description: string };
 
+// Real SQL verifies rollback across transition and audit callbacks.
 async function setupAudited() {
 	const data = setup();
 	await data.transaction((tx) =>
@@ -355,6 +356,7 @@ async function setupAudited() {
 	return { data, machine };
 }
 
+// Separate builders keep shared machines free of request state.
 describe("optional transactional auditing", () => {
 	test("the audit payload can be a scalar and writer results are ignored", async () => {
 		const { data } = await setupAudited();

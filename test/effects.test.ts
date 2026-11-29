@@ -47,6 +47,7 @@ function setup() {
 		},
 		async settle(_id, current, outcome, complete) {
 			if (current !== token || settled) return false;
+			// Publish staged credit only after completion succeeds.
 			let pendingCredit = credited;
 			await complete({
 				credit: (amount) => {
@@ -66,6 +67,7 @@ function setup() {
 		clock: () => now,
 		invoke: async (current) => {
 			if (decline) return { status: "failed", reason: "Declined" } as const;
+			// Provider receipts survive response loss and worker retries.
 			provider ??= { receipt: current.idempotencyKey };
 			if (heldResponse) await heldResponse;
 			if (lostResponse) throw new Error("Response lost after provider committed");

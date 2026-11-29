@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 export type Row = { id: string; status: string; reviewedBy: string; count: number };
 export type Transaction = { readonly connection: Database };
 
+// Queue one real SQLite connection to model serialized transactions.
 export function createDatabase() {
 	const connection = new Database(":memory:");
 	connection.exec(
@@ -13,6 +14,7 @@ export function createDatabase() {
 	let tail = Promise.resolve();
 	let loaded: Row | undefined;
 	const select = connection.query<Row, [string]>("SELECT * FROM requests WHERE id = ?");
+	// The source-state condition belongs in the database write.
 	const update = connection.query<Row, [string, string, number, string, string]>(
 		"UPDATE requests SET status = ?, reviewedBy = ?, count = ? WHERE id = ? AND status = ? RETURNING *",
 	);
@@ -70,6 +72,7 @@ export function createDatabase() {
 						},
 					);
 			});
+			// Release the queue even when a caller receives a failure.
 			tail = result.then(
 				() => {},
 				() => {},

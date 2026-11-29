@@ -14,6 +14,7 @@ import type {
 
 type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K in Key]: State }>;
 
+// Resolve parser protocols once, outside the send path.
 function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>) | undefined) {
 	if (custom) return custom;
 	if (schema === undefined) return undefined;
@@ -37,6 +38,7 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 	}
 	if ("parse" in schema && typeof schema.parse === "function") {
 		const parse = schema.parse as (value: unknown) => Awaitable<unknown>;
+		// Some parser methods depend on their schema instance.
 		return (value: unknown) => parse.call(schema, value);
 	}
 	throw new ContinuantError(
@@ -45,6 +47,7 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 	);
 }
 
+// Infer the row and transaction from the lock callback.
 export function defineMachine<
 	Tx,
 	Id,
@@ -125,6 +128,7 @@ export function defineMachine<
 			sources.add(from);
 			graph.get(from)?.set(event, rule.to);
 		}
+		// Caller edits must not change the compiled transition metadata.
 		rules.set(event, Object.freeze({ ...rule, from: Object.freeze([...rule.from]) }));
 	}
 	const parse = parser(definition.input, definition.validateInput);
@@ -136,6 +140,7 @@ export function defineMachine<
 	const guard = definition.guard;
 	const clock = definition.clock ?? (() => new Date());
 
+	// Static navigation skips authorization, guards, and persistence.
 	function next(state: State, event: Event): State | undefined {
 		return graph.get(state)?.get(event);
 	}
@@ -150,9 +155,11 @@ export function defineMachine<
 				readonly event: E;
 				readonly to: Events[E]["to"];
 			},
+			// Builders cannot widen the payload type accepted by the hook.
 			NoInfer<Entry>
 		>,
 	): Promise<Result<Row, StateKey, Events[E]["to"]>> {
+		// Reject a missing audit hook before any database callbacks.
 		const auditEntry = command.auditEntry;
 		if (auditEntry !== undefined && (typeof auditEntry !== "function" || !audit)) {
 			throw new ContinuantError(
@@ -165,7 +172,9 @@ export function defineMachine<
 		if (typeof command.actor?.id !== "string" || !command.actor.id)
 			throw new ContinuantError("INPUT", "Actor identity is required");
 		const input = (parse ? await parse(command.input) : command.input) as Input;
+		// Shared coordination scopes must precede the entity lock.
 		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
+		// The caller owns the transaction and its isolation guarantees.
 		const row = await lock(tx, command.id);
 		if (!row) throw new ContinuantError("NOT_FOUND", "Entity not found");
 		if (
@@ -215,6 +224,7 @@ export function defineMachine<
 			to,
 			patch: patch as Patch<Row> | undefined,
 		});
+		// A missing result reports a failed conditional write.
 		if (!updated)
 			throw new ContinuantError("CONFLICT", "Entity changed before the transition completed");
 		if (
@@ -226,10 +236,12 @@ export function defineMachine<
 				"Save returned an invalid destination or identity",
 			);
 		}
+		// Reuse the context while exposing the saved row to later hooks.
 		if (rule.writeRelated || auditEntry) Reflect.set(context, "row", updated);
 		if (rule.writeRelated) {
 			await rule.writeRelated(context);
 		}
+		// Audit after related writes within the caller's transaction.
 		if (auditEntry && audit) {
 			const entry = await auditEntry(
 				context as typeof context & {

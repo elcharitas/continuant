@@ -9,6 +9,7 @@ export type Reconciliation<Result> =
 	| { readonly status: "pending" }
 	| { readonly status: "absent" };
 
+// Retries must retain the original identity and borrowed snapshot.
 export type EffectOperation<Snapshot> = {
 	readonly id: string;
 	readonly snapshot: Readonly<Snapshot>;
@@ -23,11 +24,13 @@ export type EffectClaim<Snapshot, Result> =
 	| {
 			readonly status: "claimed";
 			readonly operation: EffectOperation<Snapshot>;
+			// Each new claim must fence out all older workers.
 			readonly token: string;
 			readonly recovered: boolean;
 	  };
 
 export interface EffectJournal<Tx, Snapshot, Result> {
+	// Persist preparation with domain changes in the supplied tx.
 	prepare(
 		tx: Tx,
 		operation: {
@@ -37,8 +40,11 @@ export interface EffectJournal<Tx, Snapshot, Result> {
 			readonly idempotencyKey: string;
 		},
 	): Awaitable<void>;
+	// Claim atomically; set firstAttemptAt only on the first claim.
 	claim(id: string, now: number, leaseMs: number): Awaitable<EffectClaim<Snapshot, Result>>;
+	// Only the current claim token may record an unknown outcome.
 	uncertain(id: string, token: string): Awaitable<boolean>;
+	// Fence completion and its business writes atomically.
 	settle(
 		id: string,
 		token: string,
@@ -111,6 +117,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 		try {
 			const age = clock() - operation.firstAttemptAt;
 			if (claim.recovered || !Number.isFinite(age) || age >= retentionMs || age < 0) {
+				// Reconcile reclaimed work before another provider invocation.
 				const recovered = await reconcile(operation);
 				if (
 					recovered.status === "pending" ||
@@ -121,6 +128,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 					return { status: accepted ? "uncertain" : "superseded" } as const;
 				}
 				if (recovered.status === "absent") {
+					// Reconciliation may outlast the provider's retention window.
 					const invocationAge = clock() - operation.firstAttemptAt;
 					if (
 						!Number.isFinite(invocationAge) ||
@@ -138,9 +146,11 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 				outcome = await invoke(operation);
 			}
 		} catch {
+			// A lost response does not prove that the provider failed.
 			const accepted = await journal.uncertain(id, claim.token);
 			return { status: accepted ? "uncertain" : "superseded" } as const;
 		}
+		// Completion errors propagate so the journal can retry later.
 		const accepted = await journal.settle(id, claim.token, outcome, (tx) =>
 			complete({ tx, operation, outcome }),
 		);
