@@ -60,6 +60,11 @@ export interface Context<Row, Input, Tx, Id, State extends string> {
 	readonly now: Date;
 }
 
+export type AuditContext<Tx, Entry> = {
+	readonly tx: Tx;
+	readonly entry: Entry;
+};
+
 export type Rule<Row, Input, Tx, Id, State extends string, Protected extends keyof Row = never> = {
 	readonly from: readonly State[];
 	readonly to: State;
@@ -72,8 +77,11 @@ export type Rule<Row, Input, Tx, Id, State extends string, Protected extends key
 	readonly writeRelated?: (context: Context<Row, Input, Tx, Id, State>) => Awaitable<void>;
 };
 
-export type Command<Event extends string, Input, Id> = {
+export type Command<Event extends string, Input, Id, AuditEntryContext = never, Entry = never> = {
 	readonly id: Id;
 	readonly event: Event;
 	readonly actor: Actor;
+	readonly auditEntry?: [Entry] extends [never]
+		? never
+		: (context: AuditEntryContext) => Awaitable<Entry>;
 } & (undefined extends Input ? { readonly input?: Input } : { readonly input: Input });

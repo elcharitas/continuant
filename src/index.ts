@@ -3,6 +3,7 @@ export { ContinuantError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
 export type {
 	Actor,
+	AuditContext,
 	Awaitable,
 	Command,
 	Context,

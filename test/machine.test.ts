@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ContinuantError, defineMachine } from "../src/index.js";
 import { createDatabase } from "./database.js";
+import type { Transaction } from "./database.js";
 
 function setup() {
 	return createDatabase();
@@ -317,5 +318,191 @@ describe("persistent transitions", () => {
 		approve.to = "pending";
 		expect(machine.graph.next("pending", "approve")).toBe("approved");
 		expect(machine.graph.next("approved", "approve")).toBeUndefined();
+	});
+});
+
+type AuditRecord = { description: string };
+
+async function setupAudited() {
+	const data = setup();
+	await data.transaction((tx) =>
+		tx.connection.exec(
+			"CREATE TABLE audit (description TEXT NOT NULL); CREATE TABLE related (request_id TEXT PRIMARY KEY)",
+		),
+	);
+	const machine = defineMachine({
+		name: "audited",
+		key: "id",
+		state: "status",
+		states: ["pending", "approved", "rejected"],
+		lock: data.lock,
+		save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+		audit: async ({ tx, entry }: { tx: Transaction; entry: AuditRecord }) => {
+			tx.connection.run("INSERT INTO audit VALUES (?)", [entry.description]);
+			if (entry.description === "fail") throw new Error("Audit write failed");
+		},
+		events: {
+			approve: {
+				from: ["pending"],
+				to: "approved",
+				writeRelated: ({ tx, row }) => {
+					tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
+				},
+			},
+			reject: { from: ["pending"], to: "rejected" },
+		},
+	});
+	return { data, machine };
+}
+
+describe("optional transactional auditing", () => {
+	test("the audit payload can be a scalar and writer results are ignored", async () => {
+		const { data } = await setupAudited();
+		const machine = defineMachine({
+			name: "scalar-audit",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			audit: ({ tx, entry }: { tx: Transaction; entry: string }) =>
+				tx.connection.run("INSERT INTO audit VALUES (?)", [entry]),
+			events: { approve: { from: ["pending"], to: "approved" } },
+		});
+		await data.transaction((tx) =>
+			machine.send(tx, {
+				id: "request",
+				event: "approve",
+				actor,
+				auditEntry: () => "application-owned text",
+			}),
+		);
+		const entries = await data.transaction((tx) =>
+			tx.connection.query<{ description: string }, []>("SELECT * FROM audit").all(),
+		);
+		expect(entries).toEqual([{ description: "application-owned text" }]);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("persists an application-defined entry after related writes", async () => {
+		const { data, machine } = await setupAudited();
+		const updated = await data.transaction((tx) =>
+			machine.send(tx, {
+				id: "request",
+				event: "approve",
+				actor,
+				auditEntry: async (context) => {
+					expect(context.tx).toBe(tx);
+					expect(context.actor).toBe(actor);
+					expect(context.row.status).toBe("approved");
+					const related = tx.connection
+						.query<{ request_id: string }, []>("SELECT * FROM related")
+						.get();
+					expect(related?.request_id).toBe(context.row.id);
+					return { description: `${context.event}:${context.from}:${context.to}` };
+				},
+			}),
+		);
+		expect(updated.status).toBe("approved");
+		const entries = await data.transaction((tx) =>
+			tx.connection.query<{ description: string }, []>("SELECT * FROM audit").all(),
+		);
+		expect(entries).toEqual([{ description: "approve:pending:approved" }]);
+	});
+	test("an audited machine can execute an event without auditing", async () => {
+		const { data, machine } = await setupAudited();
+		await data.transaction((tx) => machine.send(tx, { id: "request", event: "reject", actor }));
+		const entries = await data.transaction((tx) =>
+			tx.connection.query("SELECT * FROM audit").all(),
+		);
+		expect(entries).toHaveLength(0);
+		expect(data.get("request")?.status).toBe("rejected");
+	});
+	test("audit persistence failure rolls back the transition, related write, and entry", async () => {
+		const { data, machine } = await setupAudited();
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: () => ({ description: "fail" }),
+				}),
+			),
+		).rejects.toThrow("Audit write failed");
+		expect(data.get("request")?.status).toBe("pending");
+		const result = await data.transaction((tx) => ({
+			audit: tx.connection.query("SELECT * FROM audit").all(),
+			related: tx.connection.query("SELECT * FROM related").all(),
+		}));
+		expect(result).toEqual({ audit: [], related: [] });
+	});
+	test("entry builder rejection rolls back earlier writes", async () => {
+		const { data, machine } = await setupAudited();
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: async () => {
+						throw new Error("Cannot build entry");
+					},
+				}),
+			),
+		).rejects.toThrow("Cannot build entry");
+		expect(data.get("request")?.status).toBe("pending");
+		expect(
+			await data.transaction((tx) => tx.connection.query("SELECT * FROM related").all()),
+		).toHaveLength(0);
+	});
+	test("outer transaction failure rolls back a completed audit", async () => {
+		const { data, machine } = await setupAudited();
+		await expect(
+			data.transaction(async (tx) => {
+				await machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: () => ({ description: "approved" }),
+				});
+				throw new Error("Later operation failed");
+			}),
+		).rejects.toThrow("Later operation failed");
+		expect(data.get("request")?.status).toBe("pending");
+		expect(
+			await data.transaction((tx) => tx.connection.query("SELECT * FROM audit").all()),
+		).toHaveLength(0);
+	});
+	test("untyped callers cannot silently discard an entry without a hook", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "no-audit",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			events: { approve: { from: ["pending"], to: "approved" } },
+		});
+		const send = machine.send as (
+			tx: Transaction,
+			command: {
+				id: string;
+				event: "approve";
+				actor: typeof actor;
+				auditEntry: () => unknown;
+			},
+		) => Promise<unknown>;
+		await expect(
+			data.transaction((tx) =>
+				send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: () => ({ description: "approved" }),
+				}),
+			),
+		).rejects.toMatchObject({ code: "INPUT" });
+		expect(data.get("request")?.status).toBe("pending");
 	});
 });

@@ -44,6 +44,8 @@ const row = await db.transaction((tx) => reviews.send(tx, {
 
 Row and transaction types come from `lock`. Add `authorize`, `guard`, and `writeRelated` callbacks for business rules. Keep related and audit writes in the caller's transaction, propagate failures, and await commit before returning success. Use `scope` for coordination locks shared by competing writers.
 
+An optional `audit({ tx, entry })` hook defines your audit payload type. Pass `auditEntry` to `.send()` to build a matching entry from the saved row and transition context. Omit it for unaudited calls. Auditing runs after related writes in the same transaction; failures propagate. A builder without a hook fails instead of silently dropping an entry.
+
 Inputs support `Standard Schema`, parsers, or `validateInput`. Treat borrowed rows, inputs, and actors as immutable. Continuant rejects patches to key, state, and prototype fields; your persistence callback validates other fields. `graph.next` navigates the static graph only.
 
 `continuant/effects` coordinates durable provider work through an application-owned journal. The journal must fence claims and commit completion with business writes atomically. Provider idempotency and reconciliation remain necessary.

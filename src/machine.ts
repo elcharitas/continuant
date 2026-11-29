@@ -1,6 +1,7 @@
 import { ContinuantError } from "./errors.js";
 import type {
 	Actor,
+	AuditContext,
 	Awaitable,
 	Command,
 	Context,
@@ -62,6 +63,7 @@ export function defineMachine<
 		string,
 		Rule<NoInfer<Row>, OutputOf<Schema>, Tx, Id, States[number], Key | StateKey>
 	>,
+	Entry = never,
 >(definition: {
 	readonly name: string;
 	readonly key: Key;
@@ -87,6 +89,7 @@ export function defineMachine<
 	) => Awaitable<void>;
 	readonly clock?: () => Date;
 	readonly events: Events;
+	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
 }) {
 	type State = States[number];
 	type Input = OutputOf<Schema>;
@@ -125,6 +128,7 @@ export function defineMachine<
 		rules.set(event, Object.freeze({ ...rule, from: Object.freeze([...rule.from]) }));
 	}
 	const parse = parser(definition.input, definition.validateInput);
+	const audit = definition.audit;
 	const lock = definition.lock;
 	const save = definition.save;
 	const scope = definition.scope;
@@ -138,8 +142,24 @@ export function defineMachine<
 
 	async function send<E extends Event>(
 		tx: Tx,
-		command: Command<E, InputOf<Schema>, Id>,
+		command: Command<
+			E,
+			InputOf<Schema>,
+			Id,
+			Context<Result<Row, StateKey, Events[E]["to"]>, Input, Tx, Id, State> & {
+				readonly event: E;
+				readonly to: Events[E]["to"];
+			},
+			NoInfer<Entry>
+		>,
 	): Promise<Result<Row, StateKey, Events[E]["to"]>> {
+		const auditEntry = command.auditEntry;
+		if (auditEntry !== undefined && (typeof auditEntry !== "function" || !audit)) {
+			throw new ContinuantError(
+				"INPUT",
+				"auditEntry requires an audit hook and a builder function",
+			);
+		}
 		const rule = rules.get(command.event);
 		if (!rule) throw new ContinuantError("STATE", "Unknown event");
 		if (typeof command.actor?.id !== "string" || !command.actor.id)
@@ -206,9 +226,19 @@ export function defineMachine<
 				"Save returned an invalid destination or identity",
 			);
 		}
+		if (rule.writeRelated || auditEntry) Reflect.set(context, "row", updated);
 		if (rule.writeRelated) {
-			Reflect.set(context, "row", updated);
 			await rule.writeRelated(context);
+		}
+		if (auditEntry && audit) {
+			const entry = await auditEntry(
+				context as typeof context & {
+					row: Result<Row, StateKey, Events[E]["to"]>;
+					event: E;
+					to: Events[E]["to"];
+				},
+			);
+			await audit({ tx, entry });
 		}
 		return updated as unknown as Result<Row, StateKey, Events[E]["to"]>;
 	}

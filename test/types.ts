@@ -105,3 +105,119 @@ async function customCheck(tx: Transaction) {
 	void amount;
 }
 void customCheck;
+
+type Entry = { verb: "approved"; subject: string; performedBy: string };
+const audited = defineMachine({
+	name: "audited",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	audit: (_context: { tx: Transaction; entry: Entry }) => {},
+	events: { approve: { from: ["pending"], to: "approved" } },
+});
+async function auditTypes(tx: Transaction) {
+	const result = await audited.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		auditEntry: ({ row, event, to, actor }) => {
+			const destination: "approved" = row.status;
+			const name: "approve" = event;
+			const target: "approved" = to;
+			void destination;
+			void name;
+			void target;
+			return { verb: "approved", subject: row.id, performedBy: actor.id };
+		},
+	});
+	const destination: "approved" = result.status;
+	void destination;
+	await audited.send(tx, { id: "request", event: "approve", actor: { id: "me" } });
+	await audited.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error The hook requires a string performer.
+		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id, performedBy: 123 }),
+	});
+	await audited.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error Required hook fields cannot be omitted.
+		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id }),
+	});
+	await audited.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error The builder cannot widen the hook's literal type.
+		auditEntry: ({ row }) => ({ verb: "deleted", subject: row.id, performedBy: "me" }),
+	});
+	await audited.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		auditEntry: async ({ row }) => ({ verb: "approved", subject: row.id, performedBy: "me" }),
+	});
+	await custom.send(tx, {
+		id: 42,
+		event: "finish",
+		actor: { id: "me" },
+		// @ts-expect-error A machine without an audit hook has no entry contract.
+		auditEntry: () => ({ subject: "x" }),
+	});
+}
+void auditTypes;
+
+const scalarAudit = defineMachine({
+	name: "scalar",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	audit: (_context: { tx: Transaction; entry: string }) => {},
+	events: { approve: { from: ["pending"], to: "approved" } },
+});
+async function scalarTypes(tx: Transaction) {
+	await scalarAudit.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		auditEntry: ({ row }) => row.id,
+	});
+}
+void scalarTypes;
+
+function writeTypedAudit(_context: { tx: Transaction; entry: Entry }) {
+	return { saved: true };
+}
+const existingWriter = defineMachine({
+	name: "existing-writer",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	audit: writeTypedAudit,
+	events: { approve: { from: ["pending"], to: "approved" } },
+});
+async function writerTypes(tx: Transaction) {
+	await existingWriter.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id, performedBy: "me" }),
+	});
+	await existingWriter.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error An existing writer also constrains the builder.
+		auditEntry: () => ({ verb: "approved", subject: "request", performedBy: 3 }),
+	});
+}
+void writerTypes;
