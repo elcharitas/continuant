@@ -46,6 +46,12 @@ Row and transaction types come from `lock`. Add `authorize`, `guard`, and `write
 
 An optional `audit({ tx, entry })` hook defines your audit payload type. Pass `auditEntry` to `.send()` to build a matching entry from the saved row and transition context. Omit it for unaudited calls. Auditing runs after related writes in the same transaction; failures propagate. A builder without a hook fails instead of silently dropping an entry.
 
+Add `observe({ tx, id, input, actor, event, now })` to read compact persisted facts. Named `invariants` check those facts before and after every event. Named event `ensures` check `{ before, after, ...context }` after related writes and auditing. These pure, synchronous predicates must return `true`; checks require an observer. `InvariantError` carries code `INVARIANT`, `machine`, `event`, `rule`, and `phase`. Reader failures use rule `$observe`.
+
+Optional `create(context)` handles events with `from: [null]`. Null means absence and requires `create`; existing identities conflict. Creation returns the inserted row or `undefined` on conflict, and replaces `save` for that event. Before creation, callbacks receive no row; later hooks receive the created row. Other missing entities remain `NOT_FOUND`. Database uniqueness and shared coordination must protect competing inserts.
+
+Observations and checks borrow references. Treat their nested values as immutable. Checks cover the declared facts at `send` boundaries. The caller owns rollback, isolation, competing writers, and any writes after `send`.
+
 Inputs support `Standard Schema`, parsers, or `validateInput`. Treat borrowed rows, inputs, and actors as immutable. Continuant rejects patches to key, state, and prototype fields; your persistence callback validates other fields. `graph.next` navigates the static graph only.
 
 `continuant/effects` coordinates durable provider work through an application-owned journal. The journal must fence claims and commit completion with business writes atomically. Provider idempotency and reconciliation remain necessary.

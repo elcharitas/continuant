@@ -1,4 +1,5 @@
 // Compile-only fixtures verify inference and expected diagnostics.
+import type { Context, SaveContext } from "../src/index.js";
 import { defineMachine } from "../src/index.js";
 type Transaction = { readonly kind: "test" };
 type Row = { id: string; status: string; reviewedBy: string; count: number };
@@ -225,3 +226,291 @@ async function writerTypes(tx: Transaction) {
 	});
 }
 void writerTypes;
+
+const lifecycle = defineMachine({
+	name: "lifecycle",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	input: (value: { reviewer: string }) => value,
+	create: ({ tx, id, row, from, to, input, patch }) => {
+		const absent: undefined = row;
+		const source: null = from;
+		const transaction: Transaction = tx;
+		void absent;
+		void source;
+		void transaction;
+		void patch;
+		return { id, status: to, reviewedBy: input.reviewer, count: 0 };
+	},
+	authorize: ({ row, from }) => {
+		const maybe: Readonly<Row> | undefined = row;
+		if (from === null) {
+			const absent: undefined = row;
+			void absent;
+		} else {
+			const id: string = row.id;
+			void id;
+		}
+		const source: "pending" | "approved" | null = from;
+		void maybe;
+		void source;
+		// @ts-expect-error A lifecycle can receive absence.
+		const id: string = row.id;
+		void id;
+	},
+	observe: async ({ tx, id, input, actor, now }) => {
+		const transaction: Transaction = tx;
+		void transaction;
+		void id;
+		void input;
+		void actor;
+		void now;
+		return { exists: true, status: "pending" as string | null, total: 2 };
+	},
+	invariants: {
+		valid: (observed) => observed.total >= 0,
+	},
+	audit: (_context: { tx: Transaction; entry: Entry }) => {},
+	events: {
+		create: {
+			from: [null],
+			to: "pending",
+			guard: ({ row, from }) => {
+				const absent: undefined = row;
+				const source: null = from;
+				void absent;
+				void source;
+			},
+			writeRelated: ({ row, from, to }) => {
+				const status: "pending" = row.status;
+				const source: null = from;
+				const target: "pending" = to;
+				void status;
+				void source;
+				void target;
+			},
+			ensures: {
+				created: ({ before, after, row, input, from, to }) => {
+					const status: "pending" = row.status;
+					const source: null = from;
+					const target: "pending" = to;
+					void status;
+					void source;
+					void target;
+					void input;
+					return !before.exists && after.exists;
+				},
+			},
+		},
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			patch: ({ row, from }) => {
+				const id: string = row.id;
+				const source: "pending" = from;
+				void id;
+				void source;
+				return { count: row.count + 1 };
+			},
+			ensures: {
+				approved: ({ before, after, row }) => {
+					const status: "approved" = row.status;
+					void status;
+					return after.total === before.total;
+				},
+			},
+		},
+	},
+});
+async function lifecycleTypes(tx: Transaction) {
+	const row = await lifecycle.send(tx, {
+		id: "new",
+		event: "create",
+		input: { reviewer: "me" },
+		actor: { id: "me" },
+		auditEntry: ({ row, from, to, event }) => {
+			const status: "pending" = row.status;
+			const source: null = from;
+			const target: "pending" = to;
+			const name: "create" = event;
+			void status;
+			void source;
+			void target;
+			void name;
+			return { verb: "approved", subject: row.id, performedBy: "me" };
+		},
+	});
+	const status: "pending" = row.status;
+	void status;
+	lifecycle.graph.next(null, "create");
+	// @ts-expect-error No absence state on an existing-only machine.
+	machine.graph.next(null, "approve");
+}
+void lifecycleTypes;
+
+// @ts-expect-error Absence transitions require create.
+defineMachine({
+	name: "missing-create",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	events: { create: { from: [null], to: "pending" } },
+});
+defineMachine({
+	name: "missing-observe",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	// @ts-expect-error Global invariants require observe.
+	invariants: { valid: () => true },
+	events: { edit: { from: ["pending"], to: "pending" } },
+});
+defineMachine({
+	name: "missing-event-observe",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	events: {
+		edit: {
+			from: ["pending"],
+			to: "pending",
+			// @ts-expect-error Event postconditions require observe.
+			ensures: { valid: () => true },
+		},
+	},
+});
+
+const explicitObserver = (_context: { tx: Transaction; id: string }) => ({ total: 1 });
+const explicitPredicate = (value: Readonly<{ total: number }>) => value.total >= 0;
+defineMachine({
+	name: "typed-observer",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	observe: explicitObserver,
+	invariants: { valid: explicitPredicate },
+	events: { edit: { from: ["pending"], to: "pending" } },
+});
+defineMachine({
+	name: "readonly-observer",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	observe: () => ({ total: 1 }),
+	invariants: {
+		valid: (value) => {
+			// @ts-expect-error Predicates cannot assign observed fields.
+			value.total = 2;
+			return value.total >= 0;
+		},
+	},
+	events: {
+		edit: {
+			from: ["pending"],
+			to: "pending",
+			ensures: {
+				unchanged: ({ before, after }) => {
+					// @ts-expect-error The before facts are readonly.
+					before.total = 2;
+					// @ts-expect-error The after facts are readonly.
+					after.total = 2;
+					return after.total === before.total;
+				},
+			},
+		},
+	},
+});
+const checkedBase = {
+	name: "checked-types",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: (context: SaveContext<Row, Transaction, string, "pending">) =>
+		database.save(context.tx, context.id, context.row, context.from, context.to, context.patch),
+	events: { edit: { from: ["pending"], to: "pending" } },
+} as const;
+const badInvariantAnnotation = {
+	...checkedBase,
+	observe: explicitObserver,
+	invariants: { valid: (value: { total: number; missing: boolean }) => value.missing },
+};
+// @ts-expect-error An annotation cannot invent additional facts.
+defineMachine(badInvariantAnnotation);
+const badEnsuresAnnotation = {
+	...checkedBase,
+	observe: explicitObserver,
+	events: {
+		edit: {
+			...checkedBase.events.edit,
+			ensures: {
+				valid: ({ after }: { after: { total: number; missing: boolean } }) => after.missing,
+			},
+		},
+	},
+};
+// @ts-expect-error Event checks cannot widen the observed shape.
+defineMachine(badEnsuresAnnotation);
+const asyncInvariant = {
+	...checkedBase,
+	observe: () => true,
+	invariants: { valid: async () => true },
+};
+// @ts-expect-error Predicates must return boolean synchronously.
+defineMachine(asyncInvariant);
+const asyncEnsures = {
+	...checkedBase,
+	observe: () => true,
+	events: { edit: { ...checkedBase.events.edit, ensures: { valid: async () => true } } },
+};
+// @ts-expect-error Postconditions must return boolean synchronously.
+defineMachine(asyncEnsures);
+defineMachine({
+	name: "wrong-create-row",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	// @ts-expect-error Create cannot widen the row inferred from lock.
+	create: ({ id, to }) => ({ id, status: to }),
+	events: { create: { from: [null], to: "pending" } },
+});
+defineMachine({
+	name: "array-observation",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	observe: () => [1, 2],
+	invariants: {
+		valid: (values) => {
+			// @ts-expect-error Observation arrays are readonly in checks.
+			values.push(3);
+			return values.length > 0;
+		},
+	},
+	events: { edit: { from: ["pending"], to: "pending" } },
+});
+
+interface ExtendedContext<Value>
+	extends Context<Value, undefined, Transaction, string, "pending" | "approved"> {
+	readonly custom: string;
+}
+declare const extended: ExtendedContext<Row>;
+const existingId: string = extended.row.id;
+void existingId;
