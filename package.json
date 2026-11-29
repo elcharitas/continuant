@@ -13,6 +13,10 @@
 			"types": "./src/effects.ts",
 			"import": "./dist/effects.js"
 		},
+		"./drizzle": {
+			"types": "./src/drizzle.ts",
+			"import": "./dist/drizzle.js"
+		},
 		"./memory": {
 			"types": "./src/memory.ts",
 			"import": "./dist/memory.js"
@@ -25,11 +29,19 @@
 		"LICENSE"
 	],
 	"scripts": {
-		"build": "bun build src/index.ts src/memory.ts src/effects.ts --outdir dist --target browser --minify --splitting",
+		"build": "bun build src/index.ts src/memory.ts src/effects.ts src/drizzle.ts --external 'drizzle-orm' --external 'drizzle-orm/*' --outdir dist --target browser --minify --splitting",
 		"typecheck": "bun build --check --target bun --packages external --outdir .check src/index.ts src/memory.ts src/effects.ts test/types.ts",
 		"test": "bun test"
 	},
 	"packageManager": "bun@1.4.4",
+	"peerDependencies": {
+		"drizzle-orm": "^0.45.4"
+	},
+	"peerDependenciesMeta": {
+		"drizzle-orm": {
+			"optional": true
+		}
+	},
 	"license": "MIT",
 	"keywords": [
 		"state-machine",

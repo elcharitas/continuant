@@ -13,7 +13,7 @@ import type {
 	Table,
 } from "./types.js";
 
-type Definition<T extends Table, Schema, Tx, Id, State extends string> = {
+export type Definition<T extends Table, Schema, Tx, Id, State extends string> = {
 	readonly name: string;
 	readonly table: T;
 	readonly key: unknown;
@@ -37,10 +37,10 @@ type Definition<T extends Table, Schema, Tx, Id, State extends string> = {
 	readonly clock?: () => Date;
 };
 
-type Column<T extends Table> =
+export type Column<T extends Table> =
 	| T[Extract<keyof RowOf<T>, keyof T>]
 	| Extract<keyof RowOf<T>, string>;
-type Field<T extends Table, C> = C extends keyof RowOf<T>
+export type Field<T extends Table, C> = C extends keyof RowOf<T>
 	? C
 	: {
 			[K in Extract<keyof RowOf<T>, keyof T>]: T[K] extends C ? K : never;
