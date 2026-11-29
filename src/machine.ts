@@ -72,6 +72,7 @@ export interface Context<
 	readonly now: Date;
 }
 
+// Correlate an absent row with its null source for narrowing.
 type PhaseContext<Row, Input, Tx, Id, State extends string, From extends State | null> = [
 	From,
 ] extends [null]
@@ -109,8 +110,10 @@ export type CreateContext<Row, Input, Tx, Id, State extends string> = Context<
 	readonly patch: Patch<Row> | undefined;
 };
 
+// Checks consume the observed shape without widening it.
 export type Invariant<Observation> = (observation: Readonly<NoInfer<Observation>>) => boolean;
 
+// Omit transaction access from pure postcondition callbacks.
 export type EnsuresContext<
 	Row,
 	Input,
@@ -190,6 +193,7 @@ type PersistedContext<Row, Input, Tx, Id, State extends string, From extends Sta
 	"row"
 > & { readonly row: Readonly<Row> };
 
+// Infer transition literals before typing their callbacks.
 type EventRule<
 	Row,
 	Input,
@@ -313,6 +317,7 @@ type Definition<
 	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
 };
 
+// Only declared absence events make creation mandatory.
 type CreationRequirement<Row, Input, Tx, Id, State extends string, From extends Sources<State>> =
 	null extends NoInfer<From[keyof From][number]>
 		? {
@@ -392,6 +397,7 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 	);
 }
 
+// Infer the row and transaction from the lock callback.
 // Observer results supply all invariant and postcondition types.
 export function defineMachine<
 	Tx,
@@ -584,6 +590,7 @@ export function defineMachine<
 			graph.get(from)?.set(event, rule.to);
 		}
 		postconditions.set(event, checks(rule.ensures));
+		// Caller edits must not change the compiled transition metadata.
 		rules.set(event, Object.freeze({ ...rule, from: Object.freeze([...rule.from]) }));
 	}
 	const parse = parser(definition.input, definition.validateInput);
@@ -595,6 +602,7 @@ export function defineMachine<
 	const guard = definition.guard as ((context: RuntimeContext) => Awaitable<void>) | undefined;
 	const clock = definition.clock ?? (() => new Date());
 	const name = definition.name;
+	// Static navigation skips authorization, guards, and persistence.
 	function next(
 		state: State | Extract<From[keyof From][number], null>,
 		event: Event,
@@ -647,9 +655,11 @@ export function defineMachine<
 				readonly event: E;
 				readonly to: To[E];
 			},
+			// Builders cannot widen the payload type accepted by the hook.
 			NoInfer<Entry>
 		>,
 	): Promise<Result<Row, StateKey, To[E]>> {
+		// Reject a missing audit hook before any database callbacks.
 		const auditEntry = command.auditEntry;
 		if (auditEntry !== undefined && (typeof auditEntry !== "function" || !audit))
 			throw new ContinuantError(
@@ -661,7 +671,9 @@ export function defineMachine<
 		if (typeof command.actor?.id !== "string" || !command.actor.id)
 			throw new ContinuantError("INPUT", "Actor identity is required");
 		const input = (parse ? await parse(command.input) : command.input) as Input;
+		// Shared coordination scopes must precede the entity lock.
 		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
+		// The caller owns the transaction and its isolation guarantees.
 		const row = await lock(tx, command.id);
 		const creation = rule.from[0] === null;
 		if (creation && row !== undefined)
@@ -734,6 +746,7 @@ export function defineMachine<
 						to,
 						patch: patch as Patch<Row> | undefined,
 					});
+		// A missing result reports a failed conditional write.
 		if (updated === undefined)
 			throw new ContinuantError("CONFLICT", "Entity changed before the transition completed");
 		if (
@@ -746,12 +759,13 @@ export function defineMachine<
 				"CONFLICT",
 				"Persistence returned an invalid destination or identity",
 			);
-		// Later hooks always receive the persisted destination row.
+		// Reuse the context while exposing the saved row to later hooks.
 		Reflect.set(context, "row", updated);
 		const persisted = context as unknown as Parameters<
 			NonNullable<RuntimeRule["writeRelated"]>
 		>[0];
 		if (rule.writeRelated) await rule.writeRelated(persisted);
+		// Audit after related writes within the caller's transaction.
 		if (auditEntry && audit) {
 			const entry = await auditEntry(
 				context as unknown as PersistedContext<
@@ -765,6 +779,7 @@ export function defineMachine<
 			);
 			await audit({ tx, entry });
 		}
+		// Re-read persisted facts after every write, including audit.
 		if (observationContext) {
 			const after = await read(observationContext, "after");
 			verify(invariants, after, command.event, "after");

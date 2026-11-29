@@ -1,4 +1,6 @@
 // Compile-only fixtures verify inference and expected diagnostics.
+// Run through typecheck; bun test does not execute this file.
+// An unused expect-error fails if invalid usage is accepted.
 import type { Context, SaveContext } from "../src/index.js";
 import { defineMachine } from "../src/index.js";
 type Transaction = { readonly kind: "test" };
@@ -15,6 +17,7 @@ declare const database: {
 		patch: Readonly<Partial<Row>> | undefined,
 	): Promise<Row | undefined>;
 };
+// Verify lock-derived types and protected transition fields.
 const machine = defineMachine({
 	name: "request",
 	key: "id",
@@ -227,6 +230,7 @@ async function writerTypes(tx: Transaction) {
 }
 void writerTypes;
 
+// Creation narrows absence before writes and rows after writes.
 const lifecycle = defineMachine({
 	name: "lifecycle",
 	key: "id",
@@ -325,6 +329,7 @@ const lifecycle = defineMachine({
 		},
 	},
 });
+// Send preserves event literals in results and audit builders.
 async function lifecycleTypes(tx: Transaction) {
 	const row = await lifecycle.send(tx, {
 		id: "new",
@@ -351,6 +356,7 @@ async function lifecycleTypes(tx: Transaction) {
 }
 void lifecycleTypes;
 
+// Missing lifecycle callbacks must fail at definition time.
 // @ts-expect-error Absence transitions require create.
 defineMachine({
 	name: "missing-create",
@@ -389,6 +395,7 @@ defineMachine({
 	},
 });
 
+// Existing typed callbacks remain valid inference sources.
 const explicitObserver = (_context: { tx: Transaction; id: string }) => ({ total: 1 });
 const explicitPredicate = (value: Readonly<{ total: number }>) => value.total >= 0;
 defineMachine({
@@ -433,6 +440,7 @@ defineMachine({
 		},
 	},
 });
+// Consumer annotations must not invent facts or allow async checks.
 const checkedBase = {
 	name: "checked-types",
 	key: "id",
@@ -507,6 +515,7 @@ defineMachine({
 	events: { edit: { from: ["pending"], to: "pending" } },
 });
 
+// Public Context remains extendable for existing consumers.
 interface ExtendedContext<Value>
 	extends Context<Value, undefined, Transaction, string, "pending" | "approved"> {
 	readonly custom: string;
