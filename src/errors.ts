@@ -32,3 +32,18 @@ export class InvariantError extends ContinuantError {
 		if (cause !== undefined) this.cause = cause;
 	}
 }
+
+// Query failures retain rule identity without exposing result data.
+export class QueryInvariantError extends ContinuantError {
+	readonly phase = "after";
+	constructor(
+		readonly machine: string,
+		readonly query: string,
+		readonly rule: string,
+		cause?: unknown,
+	) {
+		super("INVARIANT", `Query check failed: ${machine}.${query}.${rule}`);
+		this.name = "QueryInvariantError";
+		if (cause !== undefined) this.cause = cause;
+	}
+}

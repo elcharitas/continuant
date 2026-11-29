@@ -1,4 +1,4 @@
-import { ContinuantError, InvariantError } from "./errors.js";
+import { ContinuantError, InvariantError, QueryInvariantError } from "./errors.js";
 export type Awaitable<T> = T | PromiseLike<T>;
 export type Actor = Readonly<{ id: string; type?: string }>;
 // Validation uses a structural protocol with no schema dependency.
@@ -183,6 +183,159 @@ export type Command<Event extends string, Input, Id, AuditEntryContext = never, 
 		? never
 		: (context: AuditEntryContext) => Awaitable<Entry>;
 } & (undefined extends Input ? { readonly input?: Input } : { readonly input: Input });
+
+// Query context types are independent of stored entity states.
+export type QueryAuthorizationContext<Tx, Input> = {
+	readonly tx: Tx;
+	readonly input: Input;
+	readonly actor: Actor;
+	readonly query: string;
+};
+
+export type QueryContext<Tx, Input = undefined, Access = undefined> = QueryAuthorizationContext<
+	Tx,
+	Input
+> & { readonly access: Access };
+
+export type QueryEnsuresContext<Input, Access, Result> = {
+	readonly input: Input;
+	readonly actor: Actor;
+	readonly query: string;
+	readonly access: Access;
+	readonly result: Readonly<Result>;
+};
+
+export type QueryCommand<Name extends string, Input = undefined> = {
+	readonly query: Name;
+	readonly actor: Actor;
+} & (undefined extends Input ? { readonly input?: Input } : { readonly input: Input });
+
+type QueryOutput<Schema> = unknown extends Schema ? undefined : OutputOf<Schema>;
+type QueryInput<Schema> = unknown extends Schema ? undefined : InputOf<Schema>;
+type QueryFunction = (...args: never[]) => unknown;
+type QueryAccess<F> = QueryFunction extends F
+	? undefined
+	: F extends QueryFunction
+		? Awaited<ReturnType<F>>
+		: undefined;
+type AuthorizerTx<F> = F extends (context: infer C) => unknown
+	? C extends { readonly tx: infer Tx }
+		? Tx
+		: unknown
+	: unknown;
+type QueryTx<Fallback, Authorizer, Reader> = unknown extends Fallback
+	? unknown extends AuthorizerTx<Authorizer>
+		? Reader
+		: AuthorizerTx<Authorizer>
+	: Fallback;
+type QuerySlots = {
+	readonly input?: unknown;
+	readonly authorize?: unknown;
+	readonly read?: unknown;
+	readonly ensures?: unknown;
+	readonly validateInput?: unknown;
+};
+
+// Producer maps keep each query's inferred values independent.
+type QueryDefinitions<
+	Tx,
+	Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+> = { [K in keyof Schemas]: QuerySlots & { readonly input?: Schemas[K] } } & {
+	[K in keyof Authorizers]: QuerySlots & {
+		readonly authorize?: Authorizers[K] &
+			((
+				context: QueryAuthorizationContext<
+					QueryTx<NoInfer<Tx>, NoInfer<Authorizers[K]>, NoInfer<Readers[K & string]>>,
+					NoInfer<QueryOutput<Schemas[K & string]>>
+				>,
+			) => unknown);
+	};
+} & {
+	[K in keyof Readers]: QuerySlots & {
+		readonly read: (
+			context: QueryContext<
+				QueryTx<NoInfer<Tx>, NoInfer<Authorizers[K & string]>, Readers[K]>,
+				NoInfer<QueryOutput<Schemas[K & string]>>,
+				NoInfer<QueryAccess<Authorizers[K & string]>>
+			>,
+		) => unknown;
+	};
+} & {
+	[K in keyof Results]: {
+		readonly input?: unknown;
+		readonly authorize?: unknown;
+		readonly validateInput?: (
+			input: unknown,
+		) => Awaitable<NoInfer<QueryOutput<Schemas[K & string]>>>;
+		readonly read: (
+			context: QueryContext<
+				QueryTx<
+					NoInfer<Tx>,
+					NoInfer<Authorizers[K & string]>,
+					NoInfer<Readers[K & string]>
+				>,
+				NoInfer<QueryOutput<Schemas[K & string]>>,
+				NoInfer<QueryAccess<Authorizers[K & string]>>
+			>,
+		) => Results[K];
+		readonly ensures?: Readonly<
+			Record<
+				string,
+				(
+					context: NoInfer<
+						QueryEnsuresContext<
+							QueryOutput<Schemas[K & string]>,
+							QueryAccess<Authorizers[K & string]>,
+							Awaited<Results[K]>
+						>
+					>,
+				) => boolean
+			>
+		>;
+	};
+};
+
+type QueryMachine<
+	Tx,
+	Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+> = {
+	readonly query: <K extends Extract<keyof Results, string>>(
+		tx: QueryTx<Tx, Authorizers[K], Readers[K]>,
+		command: QueryCommand<K, NoInfer<QueryInput<Schemas[K]>>>,
+	) => Promise<Awaited<Results[K]>>;
+};
+
+type QueryOnly<
+	Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+> = {
+	readonly name: string;
+	readonly queries: QueryDefinitions<unknown, Schemas, Authorizers, Readers, Results>;
+	readonly events?: never;
+	readonly key?: never;
+	readonly state?: never;
+	readonly states?: never;
+	readonly lock?: never;
+	readonly save?: never;
+	readonly create?: never;
+	readonly input?: never;
+	readonly validateInput?: never;
+	readonly scope?: never;
+	readonly authorize?: never;
+	readonly guard?: never;
+	readonly observe?: never;
+	readonly invariants?: never;
+	readonly audit?: never;
+	readonly clock?: never;
+};
 
 type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K in Key]: State }>;
 type Sources<State extends string> = Record<string, readonly State[] | readonly [null]>;
@@ -397,6 +550,113 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 	);
 }
 
+// Query metadata is captured once, outside the execution path.
+function compileQueries(name: string, definitions: unknown) {
+	type Base = QueryAuthorizationContext<unknown, unknown>;
+	type Read = QueryContext<unknown, unknown, unknown>;
+	type Ensures = QueryEnsuresContext<unknown, unknown, unknown>;
+	type Compiled = {
+		parse: ((input: unknown) => Awaitable<unknown>) | undefined;
+		authorize: ((context: Base) => unknown) | undefined;
+		read: (context: Read) => unknown;
+		checks: readonly (readonly [string, (context: Ensures) => boolean])[];
+	};
+	const queries = new Map<string, Compiled>();
+	if (definitions !== undefined) {
+		if (definitions === null || typeof definitions !== "object" || Array.isArray(definitions))
+			throw new ContinuantError("DEFINITION", "queries must be an object");
+		for (const [key, value] of Object.entries(definitions)) {
+			if (!key || !value || typeof value !== "object" || Array.isArray(value))
+				throw new ContinuantError("DEFINITION", "Queries require names and definitions");
+			const definition = value as Record<string, unknown>;
+			if (
+				typeof definition.read !== "function" ||
+				(definition.authorize !== undefined &&
+					typeof definition.authorize !== "function") ||
+				(definition.validateInput !== undefined &&
+					typeof definition.validateInput !== "function")
+			)
+				throw new ContinuantError("DEFINITION", `Invalid query callbacks: ${key}`);
+			const predicates = definition.ensures;
+			if (
+				predicates !== undefined &&
+				(predicates === null || typeof predicates !== "object" || Array.isArray(predicates))
+			)
+				throw new ContinuantError("DEFINITION", `Invalid query checks: ${key}`);
+			const checks: (readonly [string, (context: Ensures) => boolean])[] = [];
+			if (predicates !== undefined)
+				for (const [rule, predicate] of Object.entries(predicates)) {
+					if (!rule || typeof predicate !== "function")
+						throw new ContinuantError(
+							"DEFINITION",
+							`Invalid query check: ${key}.${rule}`,
+						);
+					checks.push(Object.freeze([rule, predicate as (context: Ensures) => boolean]));
+				}
+			queries.set(key, {
+				parse: parser(definition.input, definition.validateInput as Compiled["parse"]),
+				authorize: definition.authorize as Compiled["authorize"],
+				read: definition.read as Compiled["read"],
+				checks: Object.freeze(checks),
+			});
+		}
+	}
+	return async (tx: unknown, command: QueryCommand<string, unknown>): Promise<unknown> => {
+		const query = queries.get(command.query);
+		if (!query) throw new ContinuantError("STATE", "Unknown query");
+		if (typeof command.actor?.id !== "string" || !command.actor.id)
+			throw new ContinuantError("INPUT", "Actor identity is required");
+		const input = query.parse ? await query.parse(command.input) : command.input;
+		const context = {
+			tx,
+			input,
+			actor: command.actor,
+			query: command.query,
+			access: undefined as unknown,
+		};
+		if (query.authorize) context.access = await query.authorize(context);
+		const result = await query.read(context);
+		if (query.checks.length > 0) {
+			// Predicates share one context and never receive the transaction.
+			const facts = {
+				input,
+				actor: command.actor,
+				query: command.query,
+				access: context.access,
+				result,
+			};
+			for (const [rule, predicate] of query.checks) {
+				let checked: unknown;
+				try {
+					checked = predicate(facts as Ensures);
+				} catch (cause) {
+					throw new QueryInvariantError(name, command.query, rule, cause);
+				}
+				if (checked !== true) {
+					// Consume invalid async rejections without accepting them.
+					if (
+						checked !== null &&
+						(typeof checked === "object" || typeof checked === "function")
+					)
+						void Promise.resolve(checked).catch(() => {});
+					throw new QueryInvariantError(name, command.query, rule);
+				}
+			}
+		}
+		return result;
+	};
+}
+
+// Query-only machines infer native transactions from their callbacks.
+export function defineMachine<
+	const Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+>(
+	definition: QueryOnly<Schemas, Authorizers, Readers, Results>,
+): Readonly<{ name: string }> & QueryMachine<unknown, Schemas, Authorizers, Readers, Results>;
+
 // Infer the row and transaction from the lock callback.
 // Observer results supply all invariant and postcondition types.
 export function defineMachine<
@@ -414,6 +674,10 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
+	const Schemas extends Record<string, unknown> = {},
+	Authorizers extends Record<string, unknown> = {},
+	Readers extends Record<string, unknown> = {},
+	Results extends Record<string, unknown> = {},
 >(
 	definition: Definition<
 		Tx,
@@ -430,11 +694,13 @@ export function defineMachine<
 		true
 	> & {
 		readonly states: States;
+		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
 		readonly observe: (
 			context: ObservationContext<OutputOf<Schema>, Tx, Id>,
 		) => Awaitable<Observation>;
 	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry>;
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry> &
+	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 export function defineMachine<
 	Tx,
 	Id,
@@ -450,6 +716,10 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
+	const Schemas extends Record<string, unknown> = {},
+	Authorizers extends Record<string, unknown> = {},
+	Readers extends Record<string, unknown> = {},
+	Results extends Record<string, unknown> = {},
 >(
 	definition: Definition<
 		Tx,
@@ -466,9 +736,11 @@ export function defineMachine<
 		false
 	> & {
 		readonly states: States;
+		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
 	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry>;
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry> &
+	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 export function defineMachine<
 	Tx,
 	Id,
@@ -484,8 +756,67 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
+	const Schemas extends Record<string, unknown> = {},
+	Authorizers extends Record<string, unknown> = {},
+	Readers extends Record<string, unknown> = {},
+	Results extends Record<string, unknown> = {},
 >(
-	definition: Definition<
+	configuration:
+		| (Definition<
+				Tx,
+				Id,
+				Row,
+				Schema,
+				Key,
+				StateKey,
+				States[number],
+				From,
+				To,
+				Entry,
+				Observation,
+				true
+		  > & {
+				readonly states: States;
+				readonly queries?: QueryDefinitions<
+					NoInfer<Tx>,
+					Schemas,
+					Authorizers,
+					Readers,
+					Results
+				>;
+		  })
+		| QueryOnly<Schemas, Authorizers, Readers, Results>,
+): unknown {
+	if (!configuration.name) throw new ContinuantError("DEFINITION", "Machine name is required");
+	const query = compileQueries(configuration.name, configuration.queries);
+	if (configuration.events === undefined) {
+		if (
+			configuration.queries === undefined ||
+			[
+				"key",
+				"state",
+				"states",
+				"lock",
+				"save",
+				"create",
+				"input",
+				"validateInput",
+				"scope",
+				"authorize",
+				"guard",
+				"observe",
+				"invariants",
+				"audit",
+				"clock",
+			].some((key) => Object.hasOwn(configuration, key))
+		)
+			throw new ContinuantError(
+				"DEFINITION",
+				"Query-only machines cannot define lifecycle fields",
+			);
+		return Object.freeze({ name: configuration.name, query });
+	}
+	const definition = configuration as Definition<
 		Tx,
 		Id,
 		Row,
@@ -498,8 +829,16 @@ export function defineMachine<
 		Entry,
 		Observation,
 		true
-	> & { readonly states: States },
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry> {
+	> & { readonly states: States };
+	if (
+		typeof definition.lock !== "function" ||
+		typeof definition.save !== "function" ||
+		!Array.isArray(definition.states)
+	)
+		throw new ContinuantError(
+			"DEFINITION",
+			"Lifecycle machines require lock, save, and states",
+		);
 	type State = States[number];
 	type Input = OutputOf<Schema>;
 	type Event = Extract<keyof From & keyof To, string>;
@@ -817,5 +1156,5 @@ export function defineMachine<
 		}
 		return updated as unknown as Result<Row, StateKey, To[E]>;
 	}
-	return Object.freeze({ name, send, graph: Object.freeze({ next }) });
+	return Object.freeze({ name, send, query, graph: Object.freeze({ next }) });
 }

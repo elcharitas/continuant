@@ -1,7 +1,12 @@
 // Compile-only fixtures verify inference and expected diagnostics.
 // Run through typecheck; bun test does not execute this file.
 // An unused expect-error fails if invalid usage is accepted.
-import type { Context, SaveContext } from "../src/index.js";
+import type {
+	Context,
+	SaveContext,
+	QueryContext,
+	QueryAuthorizationContext,
+} from "../src/index.js";
 import { defineMachine } from "../src/index.js";
 type Transaction = { readonly kind: "test" };
 type Row = { id: string; status: string; reviewedBy: string; count: number };
@@ -523,3 +528,233 @@ interface ExtendedContext<Value>
 declare const extended: ExtendedContext<Row>;
 const existingId: string = extended.row.id;
 void existingId;
+
+// Query producers retain native, input, access, and result types.
+const queryAccess = ({ tx, actor }: { tx: Transaction; actor: { id: string } }) => {
+	const native: "test" = tx.kind;
+	void native;
+	return { userId: actor.id, allowed: true };
+};
+const readers = defineMachine({
+	name: "readers",
+	queries: {
+		list: {
+			input: (value: { limit: number }) => value.limit,
+			authorize: queryAccess,
+			read: ({ tx, input, access }) => {
+				const native: Transaction = tx;
+				const limit: number = input;
+				const userId: string = access.userId;
+				void native;
+				void limit;
+				return [{ id: userId }];
+			},
+		},
+		find: {
+			input: (value: string) => ({ id: value }),
+			authorize: queryAccess,
+			read: async ({ input, access }) =>
+				input.id === access.userId ? { id: input.id } : undefined,
+		},
+		public: {
+			read: ({ tx, input, access }: QueryContext<Transaction>) => {
+				const absentInput: undefined = input;
+				const absentAccess: undefined = access;
+				void absentInput;
+				void absentAccess;
+				return tx.kind;
+			},
+		},
+	},
+});
+async function queryTypes(tx: Transaction) {
+	const rows: { id: string }[] = await readers.query(tx, {
+		query: "list",
+		actor: { id: "me" },
+		input: { limit: 10 },
+	});
+	const row: { id: string } | undefined = await readers.query(tx, {
+		query: "find",
+		actor: { id: "me" },
+		input: "me",
+	});
+	const publicValue: "test" = await readers.query(tx, { query: "public", actor: { id: "me" } });
+	void rows;
+	void row;
+	void publicValue;
+	// @ts-expect-error Each query keeps its own input type.
+	readers.query(tx, { query: "find", actor: { id: "me" }, input: { limit: 10 } });
+	// @ts-expect-error Parsed input cannot replace raw command input.
+	readers.query(tx, { query: "list", actor: { id: "me" }, input: 10 });
+	// @ts-expect-error Query names cannot widen from a command.
+	readers.query(tx, { query: "missing", actor: { id: "me" } });
+	// @ts-expect-error Public queries require the native transaction.
+	readers.query({}, { query: "public", actor: { id: "me" } });
+	// @ts-expect-error Query-only machines expose no mutation method.
+	readers.send(tx, { id: "x", event: "approve", actor: { id: "me" } });
+	// @ts-expect-error Missing input remains a compile error.
+	readers.query(tx, { query: "find", actor: { id: "me" } });
+	// @ts-expect-error Queries without a parser have no input contract.
+	readers.query(tx, { query: "public", actor: { id: "me" }, input: 1 });
+}
+void queryTypes;
+
+// Producer contexts support inline dependent result checks.
+const checkedReaders = defineMachine({
+	name: "checked-readers",
+	queries: {
+		list: {
+			input: (value: { limit: number }) => value.limit,
+			authorize: queryAccess,
+			read: ({
+				tx,
+				input,
+				access,
+			}: QueryContext<Transaction, number, ReturnType<typeof queryAccess>>) => {
+				void tx;
+				void input;
+				return [{ id: access.userId }];
+			},
+			ensures: {
+				bounded: ({ result, input, access }) => {
+					const id: string | undefined = result[0]?.id;
+					void id;
+					void access;
+					// @ts-expect-error Result arrays are readonly in predicates.
+					result.push({ id: "no" });
+					return result.length <= input;
+				},
+			},
+		},
+	},
+});
+async function checkedQueryTypes(tx: Transaction) {
+	const rows: { id: string }[] = await checkedReaders.query(tx, {
+		query: "list",
+		input: { limit: 2 },
+		actor: { id: "me" },
+	});
+	void rows;
+}
+void checkedQueryTypes;
+
+// Query consumers cannot widen producer contracts.
+const checkedQueryBase = {
+	name: "bad-query-contracts",
+	queries: {
+		list: {
+			input: (value: { limit: number }) => value.limit,
+			authorize: queryAccess,
+			read: ({
+				access,
+			}: QueryContext<Transaction, number, ReturnType<typeof queryAccess>>) => [
+				{ id: access.userId },
+			],
+		},
+	},
+};
+const inventedQueryResult = {
+	...checkedQueryBase,
+	queries: {
+		list: {
+			...checkedQueryBase.queries.list,
+			ensures: {
+				valid: ({ result }: { result: readonly { id: string; secret: string }[] }) =>
+					result.length > 0,
+			},
+		},
+	},
+};
+// @ts-expect-error A result predicate cannot invent selected fields.
+defineMachine(inventedQueryResult);
+const inventedQueryAccess = {
+	...checkedQueryBase,
+	queries: {
+		list: {
+			...checkedQueryBase.queries.list,
+			read: (
+				_context: QueryContext<
+					Transaction,
+					number,
+					ReturnType<typeof queryAccess> & { admin: true }
+				>,
+			) => 1,
+		},
+	},
+};
+// @ts-expect-error Readers cannot widen authorized access.
+defineMachine(inventedQueryAccess);
+const wrongAuthorizedInput = {
+	...checkedQueryBase,
+	queries: {
+		list: {
+			...checkedQueryBase.queries.list,
+			authorize: (_context: { tx: Transaction; input: string }) => ({
+				userId: "me",
+				allowed: true,
+			}),
+		},
+	},
+};
+// @ts-expect-error Authorizers receive the parser's actual output.
+defineMachine(wrongAuthorizedInput);
+const asyncQueryCheck = {
+	...checkedQueryBase,
+	queries: { list: { ...checkedQueryBase.queries.list, ensures: { valid: async () => true } } },
+};
+// @ts-expect-error Query result checks must be synchronous booleans.
+defineMachine(asyncQueryCheck);
+const nonbooleanQueryCheck = {
+	...checkedQueryBase,
+	queries: { list: { ...checkedQueryBase.queries.list, ensures: { valid: () => "yes" } } },
+};
+// @ts-expect-error Truthy strings are not query result predicates.
+defineMachine(nonbooleanQueryCheck);
+const missingQueryReader = {
+	name: "missing-reader",
+	queries: { list: { input: (value: number) => value } },
+};
+// @ts-expect-error Every named query requires a reader.
+defineMachine(missingQueryReader);
+const wrongMixedTransaction = {
+	...checkedBase,
+	queries: {
+		list: {
+			authorize: (_context: { tx: { other: true } }) => true,
+			read: () => 1,
+		},
+	},
+};
+// @ts-expect-error Queries cannot widen the lock transaction.
+defineMachine(wrongMixedTransaction);
+
+// Optional results remain narrowable in readonly result checks.
+const optionalQuery = defineMachine({
+	name: "optional-query",
+	queries: {
+		find: {
+			input: (id: string) => id,
+			read: ({ input }: QueryContext<Transaction, string>) =>
+				input ? { id: input } : undefined,
+			ensures: {
+				identity: ({ result, input }) => result === undefined || result.id === input,
+			},
+		},
+	},
+});
+void optionalQuery;
+
+// Inline access producers can use an explicit native context.
+const inlineAccessMachine = defineMachine({
+	...checkedBase,
+	queries: {
+		find: {
+			authorize: ({ tx, actor }: QueryAuthorizationContext<Transaction, undefined>) => ({
+				id: actor.id,
+				kind: tx.kind,
+			}),
+			read: ({ access }) => access.id,
+		},
+	},
+});
+void inlineAccessMachine;
