@@ -7,53 +7,11 @@ import type {
 	InputOf,
 	OutputOf,
 	Patch,
-	RowOf,
 	Rule,
-	Store,
-	Table,
+	SaveContext,
 } from "./types.js";
 
-export type Definition<T extends Table, Schema, Tx, Id, State extends string> = {
-	readonly name: string;
-	readonly table: T;
-	readonly key: unknown;
-	readonly state: unknown;
-	readonly states: readonly State[];
-	readonly input?: Schema;
-	readonly validateInput?: (input: unknown) => Awaitable<OutputOf<Schema>>;
-	readonly store: Store<RowOf<T>, Tx, Id, State>;
-	readonly scope?: (context: {
-		readonly tx: Tx;
-		readonly input: OutputOf<Schema>;
-		readonly actor: Actor;
-		readonly id: Id;
-	}) => Awaitable<void>;
-	readonly authorize?: (
-		context: Context<RowOf<T>, OutputOf<Schema>, Tx, Id, State>,
-	) => Awaitable<void>;
-	readonly guard?: (
-		context: Context<RowOf<T>, OutputOf<Schema>, Tx, Id, State>,
-	) => Awaitable<void>;
-	readonly clock?: () => Date;
-};
-
-export type Column<T extends Table> =
-	| T[Extract<keyof RowOf<T>, keyof T>]
-	| Extract<keyof RowOf<T>, string>;
-export type Field<T extends Table, C> = C extends keyof RowOf<T>
-	? C
-	: {
-			[K in Extract<keyof RowOf<T>, keyof T>]: T[K] extends C ? K : never;
-		}[Extract<keyof RowOf<T>, keyof T>];
 type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K in Key]: State }>;
-
-function columnName(table: object, column: unknown): string {
-	if (typeof column === "string" && Object.hasOwn(table, column)) return column;
-	for (const key of Object.keys(table)) {
-		if (Reflect.get(table, key) === column) return key;
-	}
-	throw new ContinuantError("DEFINITION", "Column must belong to the supplied table");
-}
 
 function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>) | undefined) {
 	if (custom) return custom;
@@ -87,55 +45,61 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 }
 
 export function defineMachine<
-	const T extends Table,
+	Tx,
+	Id,
+	Row extends object,
 	Schema = undefined,
-	Tx = unknown,
-	Id = string,
-	const States extends readonly string[] = readonly string[],
-	const KeyColumn extends Column<T> = Column<T>,
-	const StateColumn extends Column<T> = Column<T>,
+	const Key extends keyof Row & string = keyof Row & string,
+	const StateKey extends keyof Row & string = keyof Row & string,
+	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
+		Row[StateKey],
+		string
+	>[],
 	const Events extends Record<
 		string,
-		Rule<
-			RowOf<T>,
-			OutputOf<Schema>,
-			Tx,
-			Id,
-			States[number],
-			Field<T, KeyColumn> | Field<T, StateColumn>
-		>
+		Rule<NoInfer<Row>, OutputOf<Schema>, Tx, Id, States[number], Key | StateKey>
 	> = Record<
 		string,
-		Rule<
-			RowOf<T>,
-			OutputOf<Schema>,
-			Tx,
-			Id,
-			States[number],
-			Field<T, KeyColumn> | Field<T, StateColumn>
-		>
+		Rule<NoInfer<Row>, OutputOf<Schema>, Tx, Id, States[number], Key | StateKey>
 	>,
->(
-	definition: Definition<T, Schema, Tx, Id, States[number]> & {
-		readonly states: States;
-		readonly key: KeyColumn;
-		readonly state: StateColumn;
-		readonly events: Events;
-	},
-) {
+>(definition: {
+	readonly name: string;
+	readonly key: Key;
+	readonly state: StateKey;
+	readonly states: States;
+	readonly lock: (tx: Tx, id: Id) => Awaitable<Row | undefined>;
+	readonly save: (
+		context: SaveContext<NoInfer<Row>, Tx, Id, States[number]>,
+	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
+	readonly input?: Schema;
+	readonly validateInput?: (input: unknown) => Awaitable<OutputOf<Schema>>;
+	readonly scope?: (context: {
+		readonly tx: Tx;
+		readonly id: Id;
+		readonly input: OutputOf<Schema>;
+		readonly actor: Actor;
+	}) => Awaitable<void>;
+	readonly authorize?: (
+		context: Context<NoInfer<Row>, OutputOf<Schema>, Tx, Id, States[number]>,
+	) => Awaitable<void>;
+	readonly guard?: (
+		context: Context<NoInfer<Row>, OutputOf<Schema>, Tx, Id, States[number]>,
+	) => Awaitable<void>;
+	readonly clock?: () => Date;
+	readonly events: Events;
+}) {
 	type State = States[number];
-	type Row = RowOf<T>;
 	type Input = OutputOf<Schema>;
-	type Protected = Field<T, KeyColumn> | Field<T, StateColumn>;
+	type Protected = Key | StateKey;
 	type Event = Extract<keyof Events, string>;
-	const stateKey = columnName(definition.table, definition.state);
-	const idKey = columnName(definition.table, definition.key);
+	const stateKey = definition.state;
+	const idKey = definition.key;
 	const validStates = new Set<string>(definition.states);
 	if (
 		!definition.name ||
 		validStates.size === 0 ||
 		validStates.size !== definition.states.length ||
-		stateKey === idKey
+		Object.is(stateKey, idKey)
 	) {
 		throw new ContinuantError(
 			"DEFINITION",
@@ -161,14 +125,12 @@ export function defineMachine<
 		rules.set(event, Object.freeze({ ...rule, from: Object.freeze([...rule.from]) }));
 	}
 	const parse = parser(definition.input, definition.validateInput);
-	const store = definition.store;
+	const lock = definition.lock;
+	const save = definition.save;
 	const scope = definition.scope;
 	const authorize = definition.authorize;
 	const guard = definition.guard;
 	const clock = definition.clock ?? (() => new Date());
-	const patchKeys = new Set(Object.keys(definition.table));
-	patchKeys.delete(stateKey);
-	patchKeys.delete(idKey);
 
 	function next(state: State, event: Event): State | undefined {
 		return graph.get(state)?.get(event);
@@ -177,15 +139,22 @@ export function defineMachine<
 	async function send<E extends Event>(
 		tx: Tx,
 		command: Command<E, InputOf<Schema>, Id>,
-	): Promise<Result<Row, Field<T, StateColumn>, Events[E]["to"]>> {
+	): Promise<Result<Row, StateKey, Events[E]["to"]>> {
 		const rule = rules.get(command.event);
 		if (!rule) throw new ContinuantError("STATE", "Unknown event");
 		if (typeof command.actor?.id !== "string" || !command.actor.id)
 			throw new ContinuantError("INPUT", "Actor identity is required");
 		const input = (parse ? await parse(command.input) : command.input) as Input;
 		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
-		const row = await store.lock(tx, command.id);
+		const row = await lock(tx, command.id);
 		if (!row) throw new ContinuantError("NOT_FOUND", "Entity not found");
+		if (
+			!Object.hasOwn(row, idKey) ||
+			!Object.hasOwn(row, stateKey) ||
+			!Object.is(Reflect.get(row, idKey), command.id)
+		) {
+			throw new ContinuantError("CONFLICT", "Lock returned an invalid entity");
+		}
 		const from = Reflect.get(row, stateKey) as State;
 		const to = next(from, command.event);
 		if (to === undefined)
@@ -208,21 +177,24 @@ export function defineMachine<
 		const patch = rule.patch ? await rule.patch(context) : undefined;
 		if (patch) {
 			for (const key of Object.keys(patch)) {
-				if (!patchKeys.has(key))
-					throw new ContinuantError(
-						"PATCH",
-						"Patch contains a protected or unknown column",
-					);
+				if (
+					key === idKey ||
+					key === stateKey ||
+					key === "__proto__" ||
+					key === "constructor" ||
+					key === "prototype"
+				)
+					throw new ContinuantError("PATCH", "Patch contains a protected field");
 			}
 		}
-		const updated = await store.save(
+		const updated = await save({
 			tx,
-			command.id,
+			id: command.id,
 			row,
 			from,
 			to,
-			patch as Patch<Row> | undefined,
-		);
+			patch: patch as Patch<Row> | undefined,
+		});
 		if (!updated)
 			throw new ContinuantError("CONFLICT", "Entity changed before the transition completed");
 		if (
@@ -231,14 +203,14 @@ export function defineMachine<
 		) {
 			throw new ContinuantError(
 				"CONFLICT",
-				"Store returned an invalid destination or identity",
+				"Save returned an invalid destination or identity",
 			);
 		}
 		if (rule.writeRelated) {
 			Reflect.set(context, "row", updated);
 			await rule.writeRelated(context);
 		}
-		return updated as unknown as Result<Row, Field<T, StateColumn>, Events[E]["to"]>;
+		return updated as unknown as Result<Row, StateKey, Events[E]["to"]>;
 	}
 
 	return Object.freeze({ name: definition.name, send, graph: Object.freeze({ next }) });

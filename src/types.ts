@@ -1,7 +1,5 @@
 export type Awaitable<T> = T | PromiseLike<T>;
 export type Actor = Readonly<{ id: string; type?: string }>;
-export type Table = { readonly $inferSelect: object };
-export type RowOf<T> = T extends Table ? T["$inferSelect"] : never;
 export type StandardSchema<T = unknown, Input = unknown> = {
 	readonly "~standard": {
 		readonly version: 1;
@@ -41,17 +39,14 @@ export type Patch<Row, Protected extends keyof Row = never> = Readonly<
 	Partial<Omit<Row, Protected>> & { [Key in Protected]?: never }
 >;
 
-export interface Store<Row extends object, Tx, Id, State extends string> {
-	lock(tx: Tx, id: Id): Awaitable<Readonly<Row> | undefined>;
-	save(
-		tx: Tx,
-		id: Id,
-		current: Readonly<Row>,
-		expectedState: State,
-		nextState: State,
-		patch: Patch<Row> | undefined,
-	): Awaitable<Readonly<Row> | undefined>;
-}
+export type SaveContext<Row, Tx, Id, State extends string> = {
+	readonly tx: Tx;
+	readonly id: Id;
+	readonly row: Readonly<Row>;
+	readonly from: State;
+	readonly to: State;
+	readonly patch: Patch<Row> | undefined;
+};
 
 export interface Context<Row, Input, Tx, Id, State extends string> {
 	readonly tx: Tx;

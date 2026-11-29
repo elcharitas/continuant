@@ -1,5 +1,4 @@
 export { defineMachine } from "./machine.js";
-export { rowScope } from "./scope.js";
 export { ContinuantError } from "./errors.js";
 export type { ErrorCode } from "./errors.js";
 export type {
@@ -10,9 +9,7 @@ export type {
 	InputOf,
 	OutputOf,
 	Patch,
-	RowOf,
 	Rule,
 	StandardSchema,
-	Store,
-	Table,
+	SaveContext,
 } from "./types.js";

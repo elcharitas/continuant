@@ -1,30 +1,45 @@
 import { describe, expect, test } from "bun:test";
 import { ContinuantError, defineMachine } from "../src/index.js";
-import { createMemoryStore } from "../src/memory.js";
+import { createDatabase } from "./database.js";
 
 function setup() {
-	const memory = createMemoryStore({
-		key: "id",
-		state: "status",
-		rows: [{ id: "request", status: "pending", reviewedBy: "", count: 0 }],
-	});
-	return memory;
+	return createDatabase();
 }
 
 const actor = { id: "moderator" };
 
+test("lock must return the requested identity", async () => {
+	const data = setup();
+	const machine = defineMachine({
+		name: "request",
+		key: "id",
+		state: "status",
+		states: ["pending", "approved"],
+		lock: (_tx: Parameters<typeof data.lock>[0], _id: string) => ({
+			id: "other",
+			status: "pending" as string,
+		}),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		events: { approve: { from: ["pending"], to: "approved" } },
+	});
+	await expect(
+		data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+	).rejects.toMatchObject({ code: "CONFLICT" });
+	expect(data.get("request")?.status).toBe("pending");
+});
+
 describe("persistent transitions", () => {
 	test("commits the inferred event destination and borrowed patch data", async () => {
-		const memory = setup();
+		const data = setup();
 		const input = { reviewer: "moderator" };
-		const original = memory.get("request");
+		const original = data.get("request");
 		const machine = defineMachine({
 			name: "requests",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			input: { parse: (value: typeof input) => value },
 			events: {
 				approve: {
@@ -33,13 +48,13 @@ describe("persistent transitions", () => {
 					patch: (context) => {
 						expect(context.input).toBe(input);
 						expect(context.actor).toBe(actor);
-						expect(context.row).toBe(original);
+						expect(data.loaded).toBe(context.row);
 						return { reviewedBy: context.input.reviewer };
 					},
 				},
 			},
 		});
-		const result = await memory.transaction((tx) =>
+		const result = await data.transaction((tx) =>
 			machine.send(tx, { id: "request", event: "approve", actor, input }),
 		);
 		expect(result).toEqual({
@@ -48,63 +63,59 @@ describe("persistent transitions", () => {
 			reviewedBy: "moderator",
 			count: 0,
 		});
-		expect(memory.get("request")).toBe(result);
+		expect(data.get("request")).toEqual(result);
 		expect(original?.status).toBe("pending");
 	});
 
 	test("rejects terminal replay and leaves the committed row intact", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		const send = () =>
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			);
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor }));
 		await send();
 		await expect(send()).rejects.toMatchObject({ code: "STATE" });
-		expect(memory.get("request")?.status).toBe("approved");
+		expect(data.get("request")?.status).toBe("approved");
 	});
 
 	test("competing approve and reject cannot both commit", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved", "rejected"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			events: {
 				approve: { from: ["pending"], to: "approved" },
 				reject: { from: ["pending"], to: "rejected" },
 			},
 		});
 		const results = await Promise.allSettled([
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
-			memory.transaction((tx) => machine.send(tx, { id: "request", event: "reject", actor })),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "reject", actor })),
 		]);
 		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-		expect(memory.get("request")?.status).toBe("approved");
+		expect(data.get("request")?.status).toBe("approved");
 	});
 
 	test("a failed related write rolls back the state change", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			events: {
 				approve: {
 					from: ["pending"],
@@ -117,59 +128,42 @@ describe("persistent transitions", () => {
 			},
 		});
 		await expect(
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
 		).rejects.toThrow("Related write failed");
-		expect(memory.get("request")?.status).toBe("pending");
+		expect(data.get("request")?.status).toBe("pending");
 	});
 
-	test("a store cannot substitute another entity in a successful transition", async () => {
-		const memory = setup();
+	test("a save cannot substitute another entity in a successful transition", async () => {
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: {
-				lock: memory.store.lock,
-				save: () => ({
-					id: "another-request",
-					status: "approved",
-					reviewedBy: "",
-					count: 0,
-				}),
-			},
+			lock: data.lock,
+			save: () => ({
+				id: "another-request",
+				status: "approved",
+				reviewedBy: "",
+				count: 0,
+			}),
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await expect(
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
 		).rejects.toMatchObject({ code: "CONFLICT" });
-		expect(memory.get("request")?.status).toBe("pending");
-	});
-
-	test("expired and foreign transactions cannot write to the memory store", async () => {
-		const memory = setup();
-		const expired = await memory.transaction((tx) => tx);
-		expect(() => memory.store.lock(expired, "request")).toThrow(ContinuantError);
-		const other = setup();
-		await expect(
-			other.transaction((tx) => memory.store.lock(tx, "request")),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(data.get("request")?.status).toBe("pending");
 	});
 
 	test("asynchronous Standard Schema validates and transforms raw input", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			input: {
 				"~standard": {
 					version: 1 as const,
@@ -189,28 +183,28 @@ describe("persistent transitions", () => {
 			},
 		});
 		await expect(
-			memory.transaction((tx) =>
+			data.transaction((tx) =>
 				machine.send(tx, { id: "request", event: "approve", actor, input: 3 }),
 			),
 		).rejects.toMatchObject({ code: "INPUT" });
-		expect(memory.get("request")?.status).toBe("pending");
-		await memory.transaction((tx) =>
+		expect(data.get("request")?.status).toBe("pending");
+		await data.transaction((tx) =>
 			machine.send(tx, { id: "request", event: "approve", actor, input: "reviewer" }),
 		);
-		expect(memory.get("request")?.reviewedBy).toBe("REVIEWER");
+		expect(data.get("request")?.reviewedBy).toBe("REVIEWER");
 	});
 
 	test("authorization and business guards execute inside the transaction", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			authorize: ({ tx, id }) => {
-				expect(memory.store.lock(tx, id)).toBeDefined();
+				expect(data.lock(tx, id)).toBeDefined();
 			},
 			events: {
 				approve: {
@@ -223,60 +217,54 @@ describe("persistent transitions", () => {
 			},
 		});
 		await expect(
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
 		).rejects.toThrow("Banned");
-		expect(memory.get("request")?.status).toBe("pending");
+		expect(data.get("request")?.status).toBe("pending");
 	});
 
-	test("the store must accept the expected current state", async () => {
-		const memory = setup();
+	test("save must accept the expected current state", async () => {
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: { lock: memory.store.lock, save: () => undefined },
+			lock: data.lock,
+			save: () => undefined,
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await expect(
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 
 	test("untyped patches cannot overwrite identity or state", async () => {
-		const memory = setup();
+		const data = setup();
 		const patch = JSON.parse('{"status":"rejected"}');
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			events: { approve: { from: ["pending"], to: "approved", patch: () => patch } },
 		});
 		await expect(
-			memory.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor }),
-			),
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
 		).rejects.toMatchObject({ code: "PATCH" });
-		expect(memory.get("request")?.status).toBe("pending");
+		expect(data.get("request")?.status).toBe("pending");
 	});
 
 	test("input parsers validate runtime input before any transition", async () => {
-		const memory = setup();
+		const data = setup();
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			input: {
 				parse: (value: unknown) => {
 					if (typeof value !== "string") throw new TypeError("Expected string");
@@ -286,23 +274,23 @@ describe("persistent transitions", () => {
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await expect(
-			memory.transaction((tx) =>
+			data.transaction((tx) =>
 				machine.send(tx, { id: "request", event: "approve", actor, input: 3 }),
 			),
 		).rejects.toThrow("Expected string");
-		expect(memory.get("request")?.status).toBe("pending");
+		expect(data.get("request")?.status).toBe("pending");
 	});
 
 	test("static-only schema objects require an explicit validator", () => {
-		const memory = setup();
+		const data = setup();
 		expect(() =>
 			defineMachine({
 				name: "request",
-				table: memory.table,
-				key: memory.table.id,
-				state: memory.table.status,
+				key: "id",
+				state: "status",
 				states: ["pending", "approved"],
-				store: memory.store,
+				lock: data.lock,
+				save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 				input: { type: "object" },
 				events: { approve: { from: ["pending"], to: "approved" } },
 			}),
@@ -310,7 +298,7 @@ describe("persistent transitions", () => {
 	});
 
 	test("compiled graph remains stable after caller configuration changes", () => {
-		const memory = setup();
+		const data = setup();
 		const from: Array<"pending" | "approved"> = ["pending"];
 		const approve: { from: Array<"pending" | "approved">; to: "pending" | "approved" } = {
 			from,
@@ -318,11 +306,11 @@ describe("persistent transitions", () => {
 		};
 		const machine = defineMachine({
 			name: "request",
-			table: memory.table,
-			key: memory.table.id,
-			state: memory.table.status,
+			key: "id",
+			state: "status",
 			states: ["pending", "approved"],
-			store: memory.store,
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
 			events: { approve },
 		});
 		from[0] = "approved";

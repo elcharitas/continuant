@@ -2,42 +2,50 @@
 
 **Continuity preservation for machine-driven APIs.**
 
-Typed events, guarded transitions, and conditional persistence. Zero-dependency core. Portable ESM with inferred TypeScript types.
+Guarded transitions with inferred TypeScript types. Zero dependencies. Your machine owns its database operations.
 
-Use your existing Drizzle database and tables:
+This example uses the application's Drizzle queries. Continuant has no ORM imports.
 
 ```ts
-import { defineMachine } from "continuant/drizzle";
+import { defineMachine } from "continuant";
+import { and, eq } from "drizzle-orm";
 import { db, requests } from "./database";
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
 const reviews = defineMachine({
-	name: "review",
-	table: requests,
-	key: requests.id,
-	state: requests.status,
-	states: ["pending", "approved", "rejected"],
-	events: {
-		approve: {
-			from: ["pending"],
-			to: "approved",
-			patch: ({ actor }) => ({ reviewedBy: actor.id }),
-		},
-		reject: { from: ["pending"], to: "rejected" },
-	},
+ name: "review",
+ key: "id",
+ state: "status",
+ states: ["pending", "approved", "rejected"],
+ lock: async (tx: Tx, id: string) => {
+  const [row] = await tx.select().from(requests)
+   .where(eq(requests.id, id)).limit(1).for("update");
+  return row;
+ },
+ save: async ({ tx, id, from, to, patch }) => {
+  const [row] = await tx.update(requests).set({ ...patch, status: to })
+   .where(and(eq(requests.id, id), eq(requests.status, from))).returning();
+  return row;
+ },
+ events: {
+  approve: { from: ["pending"], to: "approved" },
+  reject: { from: ["pending"], to: "rejected" },
+ },
 });
 
 const row = await db.transaction((tx) => reviews.send(tx, {
-	id: "42",
-	event: "approve",
-	actor: { id: "reviewer" },
+ id: "42", event: "approve", actor: { id: "reviewer" },
 }));
 // row.status is inferred as "approved".
 ```
 
-`continuant/drizzle` uses your installed `drizzle-orm` (0.45.4+ within 0.45). It supports PostgreSQL tables and transactions, locks rows, and persists transitions automatically. No store configuration or application factory. Keys must have a non-null, single-column primary or unique constraint.
+`lock` returns a row or `undefined`; `save` returns the saved row or `undefined` on conflict. The database must enforce locking or equivalent isolation, conditional persistence, and rollback. Use stable scalar identity fields.
 
-Guards and `writeRelated` receive the same transaction for native Drizzle queries. Keep audit and related writes in that transaction, and let failures roll it back. Use `rowScope({ table, key })` to coordinate competing writers.
+Row and transaction types come from `lock`. Add `authorize`, `guard`, and `writeRelated` callbacks for business rules. Keep related and audit writes in the caller's transaction, propagate failures, and await commit before returning success. Use `scope` for coordination locks shared by competing writers.
 
-Inputs support `Standard Schema`, parsers, or `validateInput`. Continuant borrows rows, inputs, and actors by reference; treat them as immutable. `graph.next` navigates the static graph only. The root entry supports custom stores; `continuant/memory` provides an in-process reference store. `continuant/effects` provides durable-effect coordination through a journal.
+Inputs support `Standard Schema`, parsers, or `validateInput`. Treat borrowed rows, inputs, and actors as immutable. Continuant rejects patches to key, state, and prototype fields; your persistence callback validates other fields. `graph.next` navigates the static graph only.
 
-Develop with Bun: `bun test`, `bun run typecheck`, `bun run build`. The optional SQL suite is `bun test ./test/drizzle.ts` with Drizzle and `@electric-sql/pglite` available.
+`continuant/effects` coordinates durable provider work through an application-owned journal. The journal must fence claims and commit completion with business writes atomically. Provider idempotency and reconciliation remain necessary.
+
+Develop with Bun: `bun test`, `bun run typecheck`, `bun run build`.
