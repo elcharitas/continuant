@@ -559,11 +559,13 @@ export function defineMachine<
 		);
 	}
 	const invariants = checks<Readonly<Observation>>(definition.invariants);
-	const rules = new Map<string, RuntimeRule>();
 	type PostContext = Parameters<NonNullable<RuntimeRule["ensures"]>[string]>[0];
-	const postconditions = new Map<
+	const rules = new Map<
 		string,
-		readonly (readonly [string, (context: PostContext) => boolean])[]
+		RuntimeRule & {
+			readonly checks: readonly (readonly [string, (context: PostContext) => boolean])[];
+			readonly observed: boolean;
+		}
 	>();
 	const graph = new Map<State | null, Map<string, State>>();
 	for (const state of definition.states) graph.set(state, new Map());
@@ -589,9 +591,18 @@ export function defineMachine<
 			sources.add(from);
 			graph.get(from)?.set(event, rule.to);
 		}
-		postconditions.set(event, checks(rule.ensures));
+		const postconditions = checks(rule.ensures);
 		// Caller edits must not change the compiled transition metadata.
-		rules.set(event, Object.freeze({ ...rule, from: Object.freeze([...rule.from]) }));
+		rules.set(
+			event,
+			Object.freeze({
+				...rule,
+				from: Object.freeze([...rule.from]),
+				checks: postconditions,
+				// Observers serve checks, not standalone lifecycle side effects.
+				observed: invariants.length > 0 || postconditions.length > 0,
+			}),
+		);
 	}
 	const parse = parser(definition.input, definition.validateInput);
 	const { audit, lock, save, create, scope } = definition;
@@ -704,7 +715,7 @@ export function defineMachine<
 		} as RuntimeContext;
 		if (authorize) await authorize(context);
 		if (rule.authorize) await rule.authorize(context);
-		const observationContext = observe
+		const observationContext = rule.observed
 			? {
 					tx,
 					id: command.id,
@@ -783,13 +794,22 @@ export function defineMachine<
 		if (observationContext) {
 			const after = await read(observationContext, "after");
 			verify(invariants, after, command.event, "after");
-			const ensures = postconditions.get(command.event);
-			if (ensures?.length) {
-				const { tx: ignored, ...facts } = persisted;
-				void ignored;
+			if (rule.checks.length > 0) {
+				// Build one context without copying or exposing the transaction.
 				verify(
-					ensures,
-					{ ...facts, before: before as Observation, after } as PostContext,
+					rule.checks,
+					{
+						id: command.id,
+						row: updated,
+						input,
+						actor: command.actor,
+						event: command.event,
+						from,
+						to,
+						now: context.now,
+						before: before as Observation,
+						after,
+					} as PostContext,
 					command.event,
 					"after",
 				);

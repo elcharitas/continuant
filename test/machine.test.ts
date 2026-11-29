@@ -514,8 +514,7 @@ type Projection = {
 	exists: boolean;
 	status: string | null;
 	count: number;
-	related: number;
-	audits: number;
+	related: boolean;
 };
 
 async function observedMachine(
@@ -557,10 +556,12 @@ async function observedMachine(
 		},
 		clock: () => now,
 		input: (value: number | undefined) => value ?? 0,
-		observe: async ({ tx, id, now: time }) => {
+		observe: ({ tx, id, now: time, event }) => {
 			expect(time).toBe(now);
 			const row = tx.connection
-				.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+				.query<Pick<Row, "status" | "count">, [string]>(
+					"SELECT status, count FROM requests WHERE id = ?",
+				)
 				.get(id);
 			if (options.readError === (row?.status === "approved" ? "after" : "before"))
 				throw new Error("Observer unavailable");
@@ -568,16 +569,15 @@ async function observedMachine(
 				exists: row !== null,
 				status: row?.status ?? null,
 				count: row?.count ?? 0,
+				// Only approval's final check consumes related-row existence.
 				related:
+					event === "approve" &&
+					row?.status === "approved" &&
 					tx.connection
-						.query<{ total: number }, [string]>(
-							"SELECT count(*) AS total FROM related WHERE request_id = ?",
+						.query<{ present: number }, [string]>(
+							"SELECT 1 AS present FROM related WHERE request_id = ? LIMIT 1",
 						)
-						.get(id)?.total ?? 0,
-				audits:
-					tx.connection
-						.query<{ total: number }, []>("SELECT count(*) AS total FROM audit")
-						.get()?.total ?? 0,
+						.get(id) !== null,
 			};
 		},
 		invariants: {
@@ -616,7 +616,7 @@ async function observedMachine(
 					admitted: ({ before, after, input, row }) =>
 						before.status === "pending" &&
 						after.status === "approved" &&
-						after.related === 1 &&
+						after.related &&
 						after.count === before.count + input &&
 						row.status === "approved",
 				},
@@ -955,7 +955,7 @@ describe("checked configuration boundaries", () => {
 			expect(data.get("request")?.status).toBe("pending");
 		}
 	});
-	test("observer failure propagates even when no checks are declared", async () => {
+	test("an observer without consuming checks remains inactive", async () => {
 		const data = setup();
 		const machine = defineMachine({
 			name: "optional-observe",
@@ -969,9 +969,82 @@ describe("checked configuration boundaries", () => {
 			},
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("unchecked events skip observers used by other events", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "selective-observation",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: ({ tx, id, event }) => {
+				if (event === "edit") throw new Error("Unnecessary observation");
+				const row = tx.connection
+					.query<{ status: string }, [string]>("SELECT status FROM requests WHERE id = ?")
+					.get(id);
+				return { status: row?.status ?? null };
+			},
+			events: {
+				edit: { from: ["pending"], to: "pending" },
+				approve: {
+					from: ["pending"],
+					to: "approved",
+					ensures: {
+						approved: (context) =>
+							!Object.hasOwn(context, "tx") &&
+							context.row.status === "approved" &&
+							context.before.status === "pending" &&
+							context.after.status === "approved",
+					},
+				},
+			},
+		});
+		await data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor }));
+		expect(data.get("request")?.status).toBe("pending");
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("empty check records do not activate an observer", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "empty-checks",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: () => {
+				throw new Error("Unnecessary observation");
+			},
+			invariants: {},
+			events: { approve: { from: ["pending"], to: "approved", ensures: {} } },
+		});
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("global invariants protect events without postconditions", async () => {
+		const { data, machine } = await observedMachine();
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
-		).rejects.toMatchObject({ code: "INVARIANT", rule: "$observe", phase: "before" });
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "edit",
+					actor,
+					input: -1,
+				}),
+			),
+		).rejects.toMatchObject({ code: "INVARIANT", rule: "nonnegative", phase: "after" });
+		expect(data.get("request")?.count).toBe(0);
 	});
 	test("compiled checks survive later configuration mutation", async () => {
 		const data = setup();
@@ -1015,6 +1088,7 @@ test("authorization precedes observation and initial checks precede guards", asy
 		observe: () => {
 			throw new Error("Unauthorized read");
 		},
+		invariants: { valid: () => true },
 		events: { edit: { from: ["pending"], to: "pending" } },
 	});
 	await expect(
