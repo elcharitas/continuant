@@ -27,6 +27,14 @@
 	},
 	"packageManager": "bun@1.4.4",
 	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/elcharitas/continuant.git"
+	},
+	"homepage": "https://github.com/elcharitas/continuant#readme",
+	"bugs": {
+		"url": "https://github.com/elcharitas/continuant/issues"
+	},
 	"keywords": [
 		"state-machine",
 		"typescript",

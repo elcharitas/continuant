@@ -1,4 +1,4 @@
-import type { Awaitable } from "./types.js";
+import type { Awaitable } from "./machine.js";
 
 export type EffectOutcome<Result> =
 	| { readonly status: "succeeded"; readonly value: Result }
