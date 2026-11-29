@@ -1,0 +1,153 @@
+import type { Awaitable } from "./types.js";
+
+export type EffectOutcome<Result> =
+	| { readonly status: "succeeded"; readonly value: Result }
+	| { readonly status: "failed"; readonly reason: string };
+
+export type Reconciliation<Result> =
+	| EffectOutcome<Result>
+	| { readonly status: "pending" }
+	| { readonly status: "absent" };
+
+export type EffectOperation<Snapshot> = {
+	readonly id: string;
+	readonly snapshot: Readonly<Snapshot>;
+	readonly idempotencyKey: string;
+	readonly fingerprint: string;
+	readonly firstAttemptAt: number;
+};
+
+export type EffectClaim<Snapshot, Result> =
+	| { readonly status: "busy" }
+	| { readonly status: "settled"; readonly outcome: EffectOutcome<Result> }
+	| {
+			readonly status: "claimed";
+			readonly operation: EffectOperation<Snapshot>;
+			readonly token: string;
+			readonly recovered: boolean;
+	  };
+
+export interface EffectJournal<Tx, Snapshot, Result> {
+	prepare(
+		tx: Tx,
+		operation: {
+			readonly id: string;
+			readonly snapshot: Readonly<Snapshot>;
+			readonly fingerprint: string;
+			readonly idempotencyKey: string;
+		},
+	): Awaitable<void>;
+	claim(id: string, now: number, leaseMs: number): Awaitable<EffectClaim<Snapshot, Result>>;
+	uncertain(id: string, token: string): Awaitable<boolean>;
+	settle(
+		id: string,
+		token: string,
+		outcome: EffectOutcome<Result>,
+		complete: (tx: Tx) => Awaitable<void>,
+	): Awaitable<boolean>;
+}
+
+export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
+	readonly name: string;
+	readonly journal: EffectJournal<Tx, Snapshot, Result>;
+	readonly leaseMs: number;
+	readonly maximumIdempotencyAgeMs: number;
+	readonly invoke: (operation: EffectOperation<Snapshot>) => Awaitable<EffectOutcome<Result>>;
+	readonly reconcile: (operation: EffectOperation<Snapshot>) => Awaitable<Reconciliation<Result>>;
+	readonly complete: (context: {
+		readonly tx: Tx;
+		readonly operation: EffectOperation<Snapshot>;
+		readonly outcome: EffectOutcome<Result>;
+	}) => Awaitable<void>;
+	readonly clock?: () => number;
+}) {
+	if (
+		!definition.name ||
+		!Number.isFinite(definition.leaseMs) ||
+		definition.leaseMs <= 0 ||
+		!Number.isFinite(definition.maximumIdempotencyAgeMs) ||
+		definition.maximumIdempotencyAgeMs <= definition.leaseMs
+	) {
+		throw new RangeError("Effect name, lease, and idempotency retention are required");
+	}
+	const journal = definition.journal;
+	const invoke = definition.invoke;
+	const reconcile = definition.reconcile;
+	const complete = definition.complete;
+	const clock = definition.clock ?? Date.now;
+	const leaseMs = definition.leaseMs;
+	const retentionMs = definition.maximumIdempotencyAgeMs;
+	const name = definition.name;
+
+	function prepare(
+		tx: Tx,
+		input: {
+			readonly id: string;
+			readonly snapshot: Readonly<Snapshot>;
+			readonly fingerprint: string;
+		},
+	) {
+		if (!input.id || !input.fingerprint)
+			throw new TypeError("Operation identity and fingerprint are required");
+		return journal.prepare(tx, {
+			id: input.id,
+			snapshot: input.snapshot,
+			fingerprint: input.fingerprint,
+			idempotencyKey: `${name}:${input.id}`,
+		});
+	}
+
+	async function run(id: string) {
+		const now = clock();
+		if (!id || !Number.isFinite(now))
+			throw new TypeError("Operation identity and a finite clock are required");
+		const claim = await journal.claim(id, now, leaseMs);
+		if (claim.status !== "claimed") return claim;
+		const operation = claim.operation;
+		if (operation.id !== id || operation.idempotencyKey !== `${name}:${id}` || !claim.token) {
+			throw new TypeError("Journal returned an inconsistent operation claim");
+		}
+		let outcome: EffectOutcome<Result>;
+		try {
+			const age = clock() - operation.firstAttemptAt;
+			if (claim.recovered || !Number.isFinite(age) || age >= retentionMs || age < 0) {
+				const recovered = await reconcile(operation);
+				if (
+					recovered.status === "pending" ||
+					(recovered.status === "absent" &&
+						(!Number.isFinite(age) || age >= retentionMs || age < 0))
+				) {
+					const accepted = await journal.uncertain(id, claim.token);
+					return { status: accepted ? "uncertain" : "superseded" } as const;
+				}
+				if (recovered.status === "absent") {
+					const invocationAge = clock() - operation.firstAttemptAt;
+					if (
+						!Number.isFinite(invocationAge) ||
+						invocationAge < 0 ||
+						invocationAge >= retentionMs
+					) {
+						const accepted = await journal.uncertain(id, claim.token);
+						return { status: accepted ? "uncertain" : "superseded" } as const;
+					}
+					outcome = await invoke(operation);
+				} else {
+					outcome = recovered;
+				}
+			} else {
+				outcome = await invoke(operation);
+			}
+		} catch {
+			const accepted = await journal.uncertain(id, claim.token);
+			return { status: accepted ? "uncertain" : "superseded" } as const;
+		}
+		const accepted = await journal.settle(id, claim.token, outcome, (tx) =>
+			complete({ tx, operation, outcome }),
+		);
+		return accepted
+			? ({ status: "settled", outcome } as const)
+			: ({ status: "superseded" } as const);
+	}
+
+	return Object.freeze({ prepare, run });
+}

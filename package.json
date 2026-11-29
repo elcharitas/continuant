@@ -1,0 +1,41 @@
+{
+	"name": "continuant",
+	"version": "0.1.0",
+	"description": "Continuity preservation for machine-driven APIs.",
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./src/index.ts",
+			"import": "./dist/index.js"
+		},
+		"./effects": {
+			"types": "./src/effects.ts",
+			"import": "./dist/effects.js"
+		},
+		"./memory": {
+			"types": "./src/memory.ts",
+			"import": "./dist/memory.js"
+		}
+	},
+	"files": [
+		"dist",
+		"src",
+		"README.md",
+		"LICENSE"
+	],
+	"scripts": {
+		"build": "bun build src/index.ts src/memory.ts src/effects.ts --outdir dist --target browser --minify --splitting",
+		"typecheck": "bun build --check --target bun --packages external --outdir .check src/index.ts src/memory.ts src/effects.ts test/types.ts",
+		"test": "bun test"
+	},
+	"packageManager": "bun@1.4.4",
+	"license": "MIT",
+	"keywords": [
+		"state-machine",
+		"typescript",
+		"transactions",
+		"workflow",
+		"continuity"
+	]
+}
