@@ -625,7 +625,11 @@ function compileQueries(name: string, definitions: unknown) {
 				access: context.access,
 				result,
 			};
-			for (const [rule, predicate] of query.checks) {
+			// Direct tuple access avoids iterator overhead in query checks.
+			for (let index = 0; index < query.checks.length; index++) {
+				const entry = query.checks[index] as (typeof query.checks)[number];
+				const rule = entry[0];
+				const predicate = entry[1];
 				let checked: unknown;
 				try {
 					checked = predicate(facts as Ensures);
