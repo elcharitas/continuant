@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { ContinuantError, defineMachine } from "../src/index.js";
 import { createDatabase } from "./database.js";
-import type { Transaction } from "./database.js";
+import type { SaveContext, QueryContext, QueryAuthorizationContext } from "../src/index.js";
+import type { Row, Transaction } from "./database.js";
 
 function setup() {
 	return createDatabase();
@@ -506,5 +507,1060 @@ describe("optional transactional auditing", () => {
 			),
 		).rejects.toMatchObject({ code: "INPUT" });
 		expect(data.get("request")?.status).toBe("pending");
+	});
+});
+
+type Projection = {
+	exists: boolean;
+	status: string | null;
+	count: number;
+	related: boolean;
+};
+
+async function observedMachine(
+	options: {
+		omitRelated?: boolean;
+		corruptAudit?: boolean;
+		readError?: "before" | "after";
+		predicate?: (projection: Readonly<Projection>) => boolean;
+		pretendSave?: boolean;
+		createConflict?: boolean;
+		badCreate?: boolean;
+		creationFails?: boolean;
+	} = {},
+) {
+	const { data } = await setupAudited();
+	const now = new Date("2026-11-29T12:00:00Z");
+	const machine = defineMachine({
+		name: "observed",
+		key: "id",
+		state: "status",
+		states: ["pending", "approved"],
+		lock: data.lock,
+		save: ({ tx, id, row, from, to, patch }) =>
+			options.pretendSave
+				? { ...row, ...patch, status: to }
+				: data.save(tx, id, row, from, to, patch),
+		create: ({ tx, id, from, row, to, patch }) => {
+			expect(from).toBeNull();
+			expect(row).toBeUndefined();
+			if (options.createConflict) return undefined;
+			return (
+				tx.connection
+					.query<Row, [string, string, string, number]>(
+						"INSERT INTO requests VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING *",
+					)
+					.get(options.badCreate ? "different" : id, to, patch?.reviewedBy ?? "", 0) ??
+				undefined
+			);
+		},
+		clock: () => now,
+		input: (value: number | undefined) => value ?? 0,
+		observe: ({ tx, id, now: time, event }) => {
+			expect(time).toBe(now);
+			const row = tx.connection
+				.query<Pick<Row, "status" | "count">, [string]>(
+					"SELECT status, count FROM requests WHERE id = ?",
+				)
+				.get(id);
+			if (options.readError === (row?.status === "approved" ? "after" : "before"))
+				throw new Error("Observer unavailable");
+			return {
+				exists: row !== null,
+				status: row?.status ?? null,
+				count: row?.count ?? 0,
+				// Only approval's final check consumes related-row existence.
+				related:
+					event === "approve" &&
+					row?.status === "approved" &&
+					tx.connection
+						.query<{ present: number }, [string]>(
+							"SELECT 1 AS present FROM related WHERE request_id = ? LIMIT 1",
+						)
+						.get(id) !== null,
+			};
+		},
+		invariants: {
+			nonnegative: (value) =>
+				options.predicate ? options.predicate(value) : value.count >= 0,
+		},
+		audit: ({ tx, entry }: { tx: Transaction; entry: string }) => {
+			tx.connection.run("INSERT INTO audit VALUES (?)", [entry]);
+			if (options.corruptAudit) tx.connection.run("UPDATE requests SET count = -1");
+		},
+		events: {
+			create: {
+				from: [null],
+				to: "pending",
+				patch: ({ actor }) => ({ reviewedBy: actor.id }),
+				writeRelated: ({ tx, row }) => {
+					tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
+				},
+				ensures: {
+					created: ({ before, after, row }) =>
+						!options.creationFails &&
+						!before.exists &&
+						after.exists &&
+						row.status === "pending",
+				},
+			},
+			approve: {
+				from: ["pending"],
+				to: "approved",
+				patch: ({ row, input }) => ({ count: row.count + input }),
+				writeRelated: ({ tx, row }) => {
+					if (!options.omitRelated)
+						tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
+				},
+				ensures: {
+					admitted: ({ before, after, input, row }) =>
+						before.status === "pending" &&
+						after.status === "approved" &&
+						after.related &&
+						after.count === before.count + input &&
+						row.status === "approved",
+				},
+			},
+			edit: { from: ["pending"], to: "pending", patch: ({ input }) => ({ count: input }) },
+		},
+	});
+	return { data, machine };
+}
+
+describe("observed invariants and postconditions", () => {
+	test("fresh observations cover persistence, related writes, and audit", async () => {
+		const { data, machine } = await observedMachine();
+		const row = await data.transaction((tx) =>
+			machine.send(tx, {
+				id: "request",
+				event: "approve",
+				actor,
+				input: 2,
+				auditEntry: () => "approved",
+			}),
+		);
+		expect(row.count).toBe(2);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("initial invariant failures block every event", async () => {
+		const { data, machine } = await observedMachine();
+		await data.transaction((tx) => tx.connection.run("UPDATE requests SET count = -1"));
+		for (const event of ["approve", "edit"] as const) {
+			await expect(
+				data.transaction((tx) => machine.send(tx, { id: "request", event, actor })),
+			).rejects.toMatchObject({
+				code: "INVARIANT",
+				machine: "observed",
+				event,
+				rule: "nonnegative",
+				phase: "before",
+			});
+		}
+		expect(data.get("request")?.count).toBe(-1);
+	});
+	test("final invariant failures roll back entity, related writes, and audit", async () => {
+		const { data, machine } = await observedMachine();
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					input: -1,
+					auditEntry: () => "attempt",
+				}),
+			),
+		).rejects.toMatchObject({
+			code: "INVARIANT",
+			rule: "nonnegative",
+			phase: "after",
+		});
+		expect(data.get("request")?.status).toBe("pending");
+		expect(data.get("request")?.count).toBe(0);
+		expect(
+			await data.transaction((tx) => ({
+				related: tx.connection.query("SELECT * FROM related").all(),
+				audit: tx.connection.query("SELECT * FROM audit").all(),
+			})),
+		).toEqual({ related: [], audit: [] });
+	});
+	test("event postconditions detect forgotten related writes", async () => {
+		const { data, machine } = await observedMachine({ omitRelated: true });
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: () => "attempt",
+				}),
+			),
+		).rejects.toMatchObject({
+			code: "INVARIANT",
+			rule: "admitted",
+			phase: "after",
+		});
+		expect(data.get("request")?.status).toBe("pending");
+		expect(
+			await data.transaction((tx) => tx.connection.query("SELECT * FROM audit").all()),
+		).toEqual([]);
+	});
+	test("post-audit reads detect an audit hook breaking the invariant", async () => {
+		const { data, machine } = await observedMachine({ corruptAudit: true });
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "approve",
+					actor,
+					auditEntry: () => "attempt",
+				}),
+			),
+		).rejects.toMatchObject({ rule: "nonnegative", phase: "after" });
+		expect(data.get("request")?.count).toBe(0);
+	});
+	test("postconditions reject a save result that was never persisted", async () => {
+		const { data, machine } = await observedMachine({ pretendSave: true });
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+		).rejects.toMatchObject({ rule: "admitted", phase: "after" });
+		expect(data.get("request")?.status).toBe("pending");
+	});
+	test.each(["before", "after"] as const)(
+		"reader rejection fails closed at %s",
+		async (phase) => {
+			const { data, machine } = await observedMachine({ readError: phase });
+			await expect(
+				data.transaction((tx) =>
+					machine.send(tx, { id: "request", event: "approve", actor }),
+				),
+			).rejects.toMatchObject({
+				code: "INVARIANT",
+				machine: "observed",
+				event: "approve",
+				rule: "$observe",
+				phase,
+				cause: new Error("Observer unavailable"),
+			});
+			expect(data.get("request")?.status).toBe("pending");
+		},
+	);
+	test("predicate exceptions preserve the rule and cause", async () => {
+		const cause = new Error("Missing aggregate data");
+		const { data, machine } = await observedMachine({
+			predicate: () => {
+				throw cause;
+			},
+		});
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+		).rejects.toMatchObject({ rule: "nonnegative", phase: "before", cause });
+	});
+	test.each([
+		() => false,
+		() => undefined,
+		() => 1,
+		() => "yes",
+		() => Promise.resolve(true),
+		() => Promise.reject(new Error("Invalid async predicate")),
+		() => ({
+			// biome-ignore lint/suspicious/noThenProperty: Invalid input.
+			then: (_resolve: unknown, reject: (error: Error) => void) =>
+				reject(new Error("Invalid thenable")),
+		}),
+	])("untyped non-boolean or asynchronous predicates fail closed %#", async (invalid) => {
+		const { data, machine } = await observedMachine({
+			predicate: invalid as unknown as (projection: Readonly<Projection>) => boolean,
+		});
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+		).rejects.toMatchObject({ code: "INVARIANT", rule: "nonnegative", phase: "before" });
+		expect(data.get("request")?.status).toBe("pending");
+	});
+});
+
+describe("optional lifecycle creation", () => {
+	test("creation includes related writes, optional audit, and postconditions", async () => {
+		const { data, machine } = await observedMachine();
+		expect(machine.graph.next(null, "create")).toBe("pending");
+		const created = await data.transaction((tx) =>
+			machine.send(tx, {
+				id: "new",
+				event: "create",
+				actor,
+				auditEntry: ({ row, from }) => `${row.status}:${from}`,
+			}),
+		);
+		expect(created).toEqual({ id: "new", status: "pending", reviewedBy: actor.id, count: 0 });
+		expect(data.get("new")).toEqual(created);
+	});
+	test("normal events on absence remain NOT_FOUND", async () => {
+		const { data, machine } = await observedMachine();
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "missing", event: "approve", actor })),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+	test("creation against an existing identity conflicts", async () => {
+		const { data, machine } = await observedMachine();
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "create", actor })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(data.get("request")?.status).toBe("pending");
+	});
+	test("queued duplicate creation submissions cannot both commit", async () => {
+		const { data, machine } = await observedMachine();
+		const results = await Promise.allSettled([
+			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+		]);
+		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+		expect(results.find((result) => result.status === "rejected")).toMatchObject({
+			reason: { code: "CONFLICT" },
+		});
+		expect(data.get("new")?.status).toBe("pending");
+	});
+	test("a missing insert result reports a conflict", async () => {
+		const { data, machine } = await observedMachine({ createConflict: true });
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(data.get("new")).toBeUndefined();
+	});
+	test("creation cannot substitute another identity", async () => {
+		const { data, machine } = await observedMachine({ badCreate: true });
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(data.get("different")).toBeUndefined();
+	});
+	test("failed creation postconditions roll back insertion, related writes, and audit", async () => {
+		const { data, machine } = await observedMachine({ creationFails: true });
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "new",
+					event: "create",
+					actor,
+					auditEntry: () => "attempt",
+				}),
+			),
+		).rejects.toMatchObject({ code: "INVARIANT", rule: "created", phase: "after" });
+		expect(data.get("new")).toBeUndefined();
+		expect(
+			await data.transaction((tx) => ({
+				related: tx.connection.query("SELECT * FROM related").all(),
+				audit: tx.connection.query("SELECT * FROM audit").all(),
+			})),
+		).toEqual({ related: [], audit: [] });
+	});
+});
+
+describe("checked configuration boundaries", () => {
+	test("untyped configurations cannot disable required observation or creation", () => {
+		const data = setup();
+		const definition = {
+			name: "unsafe",
+			key: "id",
+			state: "status",
+			states: ["pending"],
+			lock: data.lock,
+			save: ({
+				tx,
+				id,
+				row,
+				from,
+				to,
+				patch,
+			}: SaveContext<Row, Transaction, string, string>) =>
+				data.save(tx, id, row, from, to, patch),
+			events: { edit: { from: ["pending"], to: "pending" } },
+		};
+		const unsafe = defineMachine as unknown as (value: unknown) => unknown;
+		const configurations = [
+			{ ...definition, invariants: { valid: () => true } },
+			{
+				...definition,
+				events: {
+					edit: { from: ["pending"], to: "pending", ensures: { saved: () => true } },
+				},
+			},
+			{ ...definition, events: { create: { from: [null], to: "pending" } } },
+			{
+				...definition,
+				create: () => undefined,
+				events: { create: { from: [null, "pending"], to: "pending" } },
+			},
+			{ ...definition, observe: "no" },
+			{ ...definition, create: 7 },
+			{ ...definition, observe: () => ({}), invariants: null },
+			{ ...definition, observe: () => ({}), invariants: [] },
+			{ ...definition, observe: () => ({}), invariants: { valid: true } },
+			{ ...definition, observe: () => ({}), invariants: { "": () => true } },
+			{
+				...definition,
+				observe: () => ({}),
+				events: {
+					edit: { from: ["pending"], to: "pending", ensures: { saved: undefined } },
+				},
+			},
+		];
+		for (const config of configurations) expect(() => unsafe(config)).toThrow(ContinuantError);
+	});
+	test("missing observation fields fail closed when a predicate reads them", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "missing-facts",
+			key: "id",
+			state: "status",
+			states: ["pending"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: () => undefined as unknown as { summary: { valid: boolean } },
+			invariants: { valid: (value) => value.summary.valid },
+			events: { edit: { from: ["pending"], to: "pending" } },
+		});
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor })),
+		).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "before" });
+	});
+	test("event checks reject asynchronous returns and predicate exceptions", async () => {
+		for (const predicate of [
+			() => Promise.reject(new Error("Invalid asynchronous postcondition")),
+			() => {
+				throw new Error("Missing after data");
+			},
+		]) {
+			const data = setup();
+			const machine = defineMachine({
+				name: "bad-ensures",
+				key: "id",
+				state: "status",
+				states: ["pending", "approved"],
+				lock: data.lock,
+				save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+				observe: () => true,
+				events: {
+					approve: {
+						from: ["pending"],
+						to: "approved",
+						ensures: { valid: predicate as unknown as () => boolean },
+					},
+				},
+			});
+			await expect(
+				data.transaction((tx) =>
+					machine.send(tx, { id: "request", event: "approve", actor }),
+				),
+			).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "after" });
+			expect(data.get("request")?.status).toBe("pending");
+		}
+	});
+	test("an observer without consuming checks remains inactive", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "optional-observe",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: () => {
+				throw new Error("Read failed");
+			},
+			events: { approve: { from: ["pending"], to: "approved" } },
+		});
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("unchecked events skip observers used by other events", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "selective-observation",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: ({ tx, id, event }) => {
+				if (event === "edit") throw new Error("Unnecessary observation");
+				const row = tx.connection
+					.query<{ status: string }, [string]>("SELECT status FROM requests WHERE id = ?")
+					.get(id);
+				return { status: row?.status ?? null };
+			},
+			events: {
+				edit: { from: ["pending"], to: "pending" },
+				approve: {
+					from: ["pending"],
+					to: "approved",
+					ensures: {
+						approved: (context) =>
+							!Object.hasOwn(context, "tx") &&
+							context.row.status === "approved" &&
+							context.before.status === "pending" &&
+							context.after.status === "approved",
+					},
+				},
+			},
+		});
+		await data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor }));
+		expect(data.get("request")?.status).toBe("pending");
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("empty check records do not activate an observer", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "empty-checks",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: () => {
+				throw new Error("Unnecessary observation");
+			},
+			invariants: {},
+			events: { approve: { from: ["pending"], to: "approved", ensures: {} } },
+		});
+		await data.transaction((tx) =>
+			machine.send(tx, { id: "request", event: "approve", actor }),
+		);
+		expect(data.get("request")?.status).toBe("approved");
+	});
+	test("global invariants protect events without postconditions", async () => {
+		const { data, machine } = await observedMachine();
+		await expect(
+			data.transaction((tx) =>
+				machine.send(tx, {
+					id: "request",
+					event: "edit",
+					actor,
+					input: -1,
+				}),
+			),
+		).rejects.toMatchObject({ code: "INVARIANT", rule: "nonnegative", phase: "after" });
+		expect(data.get("request")?.count).toBe(0);
+	});
+	test("compiled checks survive later configuration mutation", async () => {
+		const data = setup();
+		const invariants = { valid: () => false };
+		const ensures = { valid: () => false };
+		const machine = defineMachine({
+			name: "compiled-checks",
+			key: "id",
+			state: "status",
+			states: ["pending"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			observe: () => ({}),
+			invariants,
+			events: { edit: { from: ["pending"], to: "pending", ensures } },
+		});
+		invariants.valid = () => true;
+		ensures.valid = () => true;
+		await expect(
+			data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor })),
+		).rejects.toMatchObject({ rule: "valid", phase: "before" });
+	});
+});
+
+test("authorization precedes observation and initial checks precede guards", async () => {
+	const data = setup();
+	const base = {
+		name: "phases",
+		key: "id",
+		state: "status",
+		states: ["pending"] as const,
+		lock: data.lock,
+		save: (context: SaveContext<Row, Transaction, string, "pending">) =>
+			data.save(context.tx, context.id, context.row, context.from, context.to, context.patch),
+	} as const;
+	const unauthorized = defineMachine({
+		...base,
+		authorize: () => {
+			throw new Error("Forbidden");
+		},
+		observe: () => {
+			throw new Error("Unauthorized read");
+		},
+		invariants: { valid: () => true },
+		events: { edit: { from: ["pending"], to: "pending" } },
+	});
+	await expect(
+		data.transaction((tx) => unauthorized.send(tx, { id: "request", event: "edit", actor })),
+	).rejects.toThrow("Forbidden");
+	const invalid = defineMachine({
+		...base,
+		observe: () => false,
+		invariants: { valid: (value) => value },
+		guard: () => {
+			throw new Error("Guard executed");
+		},
+		events: { edit: { from: ["pending"], to: "pending" } },
+	});
+	await expect(
+		data.transaction((tx) => invalid.send(tx, { id: "request", event: "edit", actor })),
+	).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "before" });
+});
+
+// Real SQL verifies access scopes without extracting the ORM reader.
+async function queryFixture() {
+	const data = setup();
+	await data.transaction((tx) => {
+		tx.connection.exec(
+			"CREATE TABLE reader_access (user_id TEXT PRIMARY KEY, max_count INTEGER NOT NULL)",
+		);
+		tx.connection.run("INSERT INTO reader_access VALUES (?, ?), (?, ?)", [
+			"alice",
+			2,
+			"bob",
+			10,
+		]);
+		tx.connection.run("UPDATE requests SET reviewedBy = ?", ["alice"]);
+		tx.connection.run("INSERT INTO requests VALUES (?, ?, ?, ?), (?, ?, ?, ?), (?, ?, ?, ?)", [
+			"premium",
+			"approved",
+			"alice",
+			5,
+			"visible",
+			"approved",
+			"alice",
+			1,
+			"other",
+			"approved",
+			"bob",
+			1,
+		]);
+	});
+	const authorize = async ({ tx, actor }: QueryAuthorizationContext<Transaction, unknown>) => {
+		const permission = tx.connection
+			.query<{ max_count: number }, [string]>(
+				"SELECT max_count FROM reader_access WHERE user_id = ?",
+			)
+			.get(actor.id);
+		if (!permission) throw new Error("Read access denied");
+		return { userId: actor.id, maxCount: permission.max_count };
+	};
+	const machine = defineMachine({
+		name: "requests",
+		queries: {
+			list: {
+				input: (input: { limit: number }) => {
+					if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)
+						throw new ContinuantError("INPUT", "Invalid limit");
+					return input.limit;
+				},
+				authorize,
+				read: ({ tx, input, access }) =>
+					tx.connection
+						.query<Row, [string, number, number]>(
+							"SELECT * FROM requests WHERE reviewedBy = ? AND count <= ? ORDER BY id LIMIT ?",
+						)
+						.all(access.userId, access.maxCount, input),
+			},
+			find: {
+				input: (id: string) => ({ id }),
+				authorize,
+				read: ({ tx, input, access }) =>
+					tx.connection
+						.query<Row, [string, string, number]>(
+							"SELECT * FROM requests WHERE id = ? AND reviewedBy = ? AND count <= ?",
+						)
+						.get(input.id, access.userId, access.maxCount) ?? undefined,
+			},
+			public: {
+				read: ({ tx }: QueryContext<Transaction>) =>
+					tx.connection
+						.query<{ total: number }, []>("SELECT count(*) AS total FROM requests")
+						.get()?.total,
+			},
+		},
+	});
+	return { data, machine };
+}
+
+describe("named queries", () => {
+	test("one query-only machine supports distinct inputs, scopes, and results", async () => {
+		const { data, machine } = await queryFixture();
+		const rows = await data.transaction((tx) =>
+			machine.query(tx, {
+				query: "list",
+				input: { limit: 10 },
+				actor: { id: "alice" },
+			}),
+		);
+		expect(rows.map((row) => row.id)).toEqual(["request", "visible"]);
+		const missing = await data.transaction((tx) =>
+			machine.query(tx, {
+				query: "find",
+				input: "premium",
+				actor: { id: "alice" },
+			}),
+		);
+		expect(missing).toBeUndefined();
+		const found = await data.transaction((tx) =>
+			machine.query(tx, {
+				query: "find",
+				input: "other",
+				actor: { id: "bob" },
+			}),
+		);
+		expect(found?.id).toBe("other");
+		expect(await data.transaction((tx) => machine.query(tx, { query: "public", actor }))).toBe(
+			4,
+		);
+		expect(Object.hasOwn(machine, "send")).toBe(false);
+		expect(Object.hasOwn(machine, "graph")).toBe(false);
+	});
+	test("shared machine invocations keep actor access separate", async () => {
+		const { data, machine } = await queryFixture();
+		const [alice, bob] = await data.transaction((tx) =>
+			Promise.all([
+				machine.query(tx, { query: "list", input: { limit: 10 }, actor: { id: "alice" } }),
+				machine.query(tx, { query: "list", input: { limit: 10 }, actor: { id: "bob" } }),
+			]),
+		);
+		expect(alice.map((row) => row.reviewedBy)).toEqual(["alice", "alice"]);
+		expect(bob.map((row) => row.reviewedBy)).toEqual(["bob"]);
+	});
+	test("authorization is fresh after entitlement changes", async () => {
+		const { data, machine } = await queryFixture();
+		await data.transaction((tx) =>
+			tx.connection.run("UPDATE reader_access SET max_count = 10 WHERE user_id = ?", [
+				"alice",
+			]),
+		);
+		const found = await data.transaction((tx) =>
+			machine.query(tx, {
+				query: "find",
+				input: "premium",
+				actor: { id: "alice" },
+			}),
+		);
+		expect(found?.count).toBe(5);
+		await data.transaction((tx) =>
+			tx.connection.run("DELETE FROM reader_access WHERE user_id = ?", ["alice"]),
+		);
+		await expect(
+			data.transaction((tx) =>
+				machine.query(tx, {
+					query: "list",
+					input: { limit: 10 },
+					actor: { id: "alice" },
+				}),
+			),
+		).rejects.toThrow("Read access denied");
+	});
+	test("invalid input is rejected before authorization and reading", async () => {
+		const { data, machine } = await queryFixture();
+		await expect(
+			data.transaction((tx) =>
+				machine.query(tx, {
+					query: "list",
+					input: { limit: 0 },
+					actor: { id: "denied" },
+				}),
+			),
+		).rejects.toMatchObject({ code: "INPUT" });
+	});
+	test("query failures propagate through the caller transaction", async () => {
+		const { data, machine } = await queryFixture();
+		await expect(
+			data.transaction(async (tx) => {
+				tx.connection.run("UPDATE requests SET count = 100 WHERE id = ?", ["request"]);
+				await machine.query(tx, {
+					query: "list",
+					input: { limit: 1 },
+					actor: { id: "denied" },
+				});
+			}),
+		).rejects.toThrow("Read access denied");
+		expect(data.get("request")?.count).toBe(0);
+	});
+	test("mixed machines skip all mutation hooks for a query", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "mixed",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: data.lock,
+			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			input: (_input: boolean) => {
+				throw new Error("Mutation input used");
+			},
+			scope: () => {
+				throw new Error("Mutation scope used");
+			},
+			authorize: () => {
+				throw new Error("Mutation authorization used");
+			},
+			guard: () => {
+				throw new Error("Mutation guard used");
+			},
+			observe: () => {
+				throw new Error("Mutation observation used");
+			},
+			invariants: { valid: () => false },
+			events: { approve: { from: ["pending"], to: "approved" } },
+			queries: {
+				approve: {
+					input: (id: string) => id,
+					read: ({ tx, input }) =>
+						tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.get(input),
+				},
+			},
+		});
+		const row = await data.transaction((tx) =>
+			machine.query(tx, { query: "approve", input: "request", actor }),
+		);
+		expect(row?.status).toBe("pending");
+	});
+	test("queries preserve borrowed input, access, result, and native transaction references", async () => {
+		const data = setup();
+		const input = { id: "request" };
+		const access = { allowed: true };
+		let result: Row[] = [];
+		let nativeTx: Transaction | undefined;
+		const machine = defineMachine({
+			name: "references",
+			queries: {
+				find: {
+					input: (value: typeof input) => value,
+					authorize: ({
+						tx,
+						actor,
+					}: QueryAuthorizationContext<Transaction, typeof input>) => {
+						expect(actor).toBe(actorReference);
+						return access;
+					},
+					read: (context: QueryContext<Transaction, typeof input, typeof access>) => {
+						expect(context.tx === nativeTx).toBe(true);
+						expect(context.input).toBe(input);
+						expect(context.access).toBe(access);
+						result = context.tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.all(context.input.id);
+						return result;
+					},
+					ensures: {
+						borrowed: (context) =>
+							context.result === result &&
+							context.input === input &&
+							context.access === access &&
+							!Object.hasOwn(context, "tx"),
+					},
+				},
+			},
+		});
+		const actorReference = actor;
+		const rows = await data.transaction((tx) => {
+			nativeTx = tx;
+			return machine.query(tx, { query: "find", input, actor });
+		});
+		expect(rows).toBe(result);
+	});
+	test("query schemas support asynchronous Standard Schema transformations", async () => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "schema-query",
+			queries: {
+				find: {
+					input: {
+						"~standard": {
+							version: 1,
+							vendor: "query-test",
+							types: undefined as unknown as {
+								input: string;
+								output: { id: string };
+							},
+							validate: async (value: unknown) =>
+								typeof value === "string"
+									? { value: { id: value } }
+									: { issues: [{ message: "Invalid identity" }] },
+						},
+					},
+					read: ({ tx, input }: QueryContext<Transaction, { id: string }>) =>
+						tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.get(input.id),
+				},
+			},
+		});
+		expect(
+			(
+				await data.transaction((tx) =>
+					machine.query(tx, { query: "find", input: "request", actor }),
+				)
+			)?.id,
+		).toBe("request");
+	});
+	test.each([
+		() => false,
+		() => undefined,
+		() => "yes",
+		() => 1,
+		() => Promise.resolve(true),
+		() => Promise.reject(new Error("Async query predicate")),
+	])("query result checks reject non-true values and promises %#", async (predicate) => {
+		const data = setup();
+		const machine = defineMachine({
+			name: "invalid-query-check",
+			queries: {
+				find: {
+					read: ({ tx }: QueryContext<Transaction>) =>
+						tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.get("request"),
+					ensures: { valid: predicate as unknown as () => boolean },
+				},
+			},
+		});
+		await expect(
+			data.transaction((tx) => machine.query(tx, { query: "find", actor })),
+		).rejects.toMatchObject({
+			code: "INVARIANT",
+			machine: "invalid-query-check",
+			query: "find",
+			rule: "valid",
+			phase: "after",
+		});
+	});
+	test("thrown query checks preserve their cause and roll back", async () => {
+		const data = setup();
+		const cause = new Error("Bad read result");
+		const machine = defineMachine({
+			name: "throwing-query",
+			queries: {
+				find: {
+					read: ({ tx }: QueryContext<Transaction>) =>
+						tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.get("request"),
+					ensures: {
+						valid: () => {
+							throw cause;
+						},
+					},
+				},
+			},
+		});
+		await expect(
+			data.transaction(async (tx) => {
+				tx.connection.run("UPDATE requests SET count = 9");
+				await machine.query(tx, { query: "find", actor });
+			}),
+		).rejects.toMatchObject({ code: "INVARIANT", query: "find", rule: "valid", cause });
+		expect(data.get("request")?.count).toBe(0);
+	});
+	test("reader errors propagate without becoming result-check failures", async () => {
+		const data = setup();
+		const cause = new Error("Reader failed");
+		const machine = defineMachine({
+			name: "read-failure",
+			queries: {
+				find: {
+					read: (_context: QueryContext<Transaction>) => {
+						throw cause;
+					},
+					ensures: {
+						valid: () => {
+							throw new Error("Check ran too soon");
+						},
+					},
+				},
+			},
+		});
+		await expect(
+			data.transaction((tx) => machine.query(tx, { query: "find", actor })),
+		).rejects.toBe(cause);
+	});
+	test("query input parser methods retain their schema receiver", async () => {
+		const data = setup();
+		const schema = {
+			prefix: "req",
+			parse(value: string) {
+				return this.prefix + value;
+			},
+		};
+		const machine = defineMachine({
+			name: "receiver",
+			queries: {
+				find: {
+					input: schema,
+					read: ({ tx, input }: QueryContext<Transaction, string>) =>
+						tx.connection
+							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
+							.get(input),
+				},
+			},
+		});
+		expect(
+			(
+				await data.transaction((tx) =>
+					machine.query(tx, { query: "find", actor, input: "uest" }),
+				)
+			)?.id,
+		).toBe("request");
+	});
+	test("malformed query definitions fail before execution", () => {
+		const unsafe = defineMachine as unknown as (definition: unknown) => unknown;
+		for (const queries of [
+			null,
+			[],
+			1,
+			{ "": { read: () => 1 } },
+			{ list: null },
+			{ list: {} },
+			{ list: { read: 1 } },
+			{ list: { read: () => 1, authorize: false } },
+			{ list: { read: () => 1, ensures: [] } },
+			{ list: { read: () => 1, ensures: null } },
+			{ list: { read: () => 1, ensures: { valid: true } } },
+			{ list: { read: () => 1, ensures: { "": () => true } } },
+			{ list: { read: () => 1, input: {} } },
+			{ list: { read: () => 1, validateInput: 1 } },
+		])
+			expect(() => unsafe({ name: "bad-query", queries })).toThrow(ContinuantError);
+		for (const field of ["lock", "save", "create", "states", "audit", "observe", "clock"])
+			expect(() =>
+				unsafe({
+					name: "bad-query",
+					queries: { list: { read: () => 1 } },
+					[field]: () => {},
+				}),
+			).toThrow(ContinuantError);
+	});
+	test("unknown query names and invalid actors fail closed", async () => {
+		const { data, machine } = await queryFixture();
+		const unsafe = machine.query as unknown as (
+			tx: Transaction,
+			command: unknown,
+		) => Promise<unknown>;
+		await expect(
+			data.transaction((tx) => unsafe(tx, { query: "unknown", actor })),
+		).rejects.toMatchObject({ code: "STATE" });
+		for (const invalidActor of [undefined, { id: "" }, { id: 1 }])
+			await expect(
+				data.transaction((tx) => unsafe(tx, { query: "public", actor: invalidActor })),
+			).rejects.toMatchObject({ code: "INPUT" });
+	});
+	test("query metadata survives later edits to definition objects", async () => {
+		const data = setup();
+		const ensures = { present: (context: { result: string }) => context.result === "request" };
+		const read = { read: (_context: QueryContext<Transaction>) => "request", ensures };
+		const machine = defineMachine({ name: "snapshot-query", queries: { find: read } });
+		read.read = () => "wrong";
+		ensures.present = () => false;
+		expect(await data.transaction((tx) => machine.query(tx, { query: "find", actor }))).toBe(
+			"request",
+		);
 	});
 });
