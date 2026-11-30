@@ -1107,3 +1107,43 @@ function identifiedExecutionTypes(row: Row) {
 	void wrongPrevious;
 }
 void identifiedExecutionTypes;
+
+const permissionOnlyQuery = defineMachine({
+	name: "permission-only-query",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	observe: () => ({ valid: true }),
+	invariants: { valid: (facts) => facts.valid },
+	events: { approve: { from: ["pending"], to: "approved" } },
+	queries: {
+		find: {
+			input: (id: string) => id,
+			authorize: ({ actor }) => {
+				if (actor.id !== "reviewer") throw new Error("Forbidden");
+			},
+			read: ({ tx, input, access }) => {
+				const absent: undefined = access;
+				void absent;
+				return database.lock(tx, input);
+			},
+		},
+	},
+});
+async function permissionOnlyQueryTypes(tx: Transaction) {
+	const row = await permissionOnlyQuery.query(tx, {
+		query: "find",
+		input: "request",
+		actor: { id: "reviewer" },
+	});
+	const found: Row | undefined = row;
+	void found;
+	await permissionOnlyQuery.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "reviewer" },
+	});
+}
+void permissionOnlyQueryTypes;

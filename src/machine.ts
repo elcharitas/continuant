@@ -246,7 +246,9 @@ type QueryFunction = (...args: never[]) => unknown;
 type QueryAccess<F> = QueryFunction extends F
 	? undefined
 	: F extends QueryFunction
-		? Awaited<ReturnType<F>>
+		? Awaited<ReturnType<F>> extends void
+			? undefined
+			: Awaited<ReturnType<F>>
 		: undefined;
 type AuthorizerTx<F> = F extends (context: infer C) => unknown
 	? C extends { readonly tx: infer Tx }

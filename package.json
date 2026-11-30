@@ -23,6 +23,7 @@
 	"scripts": {
 		"build": "bun build src/index.ts src/effects.ts --outdir dist --target browser --minify --splitting",
 		"lint": "bunx @biomejs/biome@2.5.14 check --indent-width=4 --line-width=100 --error-on-warnings src test package.json tsconfig.json",
+		"prepare": "bun run build",
 		"typecheck": "bun build --check --target bun --packages external --outdir .check src/index.ts src/effects.ts test/types.ts",
 		"test": "bun test",
 		"test:mutations": "bun run test/mutations.ts"
