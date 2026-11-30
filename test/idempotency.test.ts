@@ -556,3 +556,143 @@ test("fingerprints bind machine, event, and entity independently of key", async 
 		expect(await fingerprint(changed)).not.toBe(original);
 	}
 });
+
+test("non-enumerable protected patches reject before either writer", async () => {
+	for (const key of ["id", "status", "__proto__", "constructor", "prototype"]) {
+		for (const creation of [false, true]) {
+			const data = createDatabase();
+			let writes = 0;
+			const patch = Object.defineProperty({ count: 1 }, key, { value: "other" });
+			const machine = defineMachine({
+				name: "protected",
+				key: "id",
+				state: "status",
+				states: ["pending", "approved"],
+				lock: data.lock,
+				save: ({ row, to }) => {
+					writes++;
+					return { ...row, status: to };
+				},
+				create: ({ id, to }) => {
+					writes++;
+					return { id, status: to, count: 0, reviewedBy: "" };
+				},
+				events: {
+					approve: {
+						from: creation ? [null] : ["pending"],
+						to: "approved",
+						patch: () => patch,
+					},
+				},
+			});
+			await expect(
+				data.transaction((tx) =>
+					machine.send(tx, {
+						id: creation ? "new" : "request",
+						event: "approve",
+						actor,
+					}),
+				),
+			).rejects.toMatchObject({ code: "PATCH" });
+			expect(writes).toBe(0);
+		}
+	}
+});
+
+test("protected accessors reject without invoking their getter", async () => {
+	const data = createDatabase();
+	let getterCalls = 0;
+	const patch = Object.defineProperty({ count: 1 }, "id", {
+		get() {
+			getterCalls++;
+			throw new Error("Getter must not run");
+		},
+	});
+	let writes = 0;
+	const machine = defineMachine({
+		name: "accessor",
+		key: "id",
+		state: "status",
+		states: ["pending", "approved"],
+		lock: data.lock,
+		save: ({ row, to }) => {
+			writes++;
+			return { ...row, status: to };
+		},
+		events: { approve: { from: ["pending"], to: "approved", patch: () => patch } },
+	});
+	await expect(
+		data.transaction((tx) =>
+			machine.send(tx, {
+				id: "request",
+				event: "approve",
+				actor,
+			}),
+		),
+	).rejects.toMatchObject({ code: "PATCH" });
+	expect(writes).toBe(0);
+	expect(getterCalls).toBe(0);
+});
+
+test("existing null states reject before authorization or identification", async () => {
+	for (const creation of [false, true]) {
+		let authorization = 0;
+		let identification = 0;
+		let handling = 0;
+		let writes = 0;
+		const machine = defineMachine({
+			name: "nullable-state",
+			key: "id",
+			state: "status",
+			states: ["pending", "approved"],
+			lock: (_tx: object, id: string): { id: string; status: string | null } => ({
+				id,
+				status: null,
+			}),
+			authorize: () => {
+				authorization++;
+			},
+			save: ({ row, to }) => {
+				writes++;
+				return { ...row, status: to };
+			},
+			create: ({ id, to }) => {
+				writes++;
+				return { id, status: to };
+			},
+			events: {
+				approve: {
+					from: creation ? [null] : ["pending"],
+					to: "approved",
+					idempotency: {
+						identify: ({ id, key, fingerprint }) => {
+							identification++;
+							return {
+								key,
+								fingerprint,
+								attempt: 2,
+								previous: { row: { id, status: "approved" as const } },
+							};
+						},
+						handle: ({ previous }) => {
+							handling++;
+							return previous.row;
+						},
+					},
+				},
+			},
+		});
+		await expect(
+			machine.send(
+				{},
+				{
+					id: "existing",
+					event: "approve",
+					actor,
+					idempotencyKey: "completed-command",
+				},
+			),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect([authorization, identification, handling, writes]).toEqual([0, 0, 0, 0]);
+	}
+});

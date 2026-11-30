@@ -379,8 +379,10 @@ type PersistedContext<Row, Input, Tx, Id, State extends string, From extends Sta
 type IdempotentEvents<Policies> = {
 	[E in keyof Policies]: unknown extends Policies[E] ? never : E;
 }[keyof Policies];
-type IdempotencyCommand<Event, Policies> =
-	Event extends IdempotentEvents<Policies>
+// Explicit generics can erase event policy inference.
+type IdempotencyCommand<Event, Policies> = string extends keyof Policies
+	? { readonly idempotencyKey?: string }
+	: Event extends IdempotentEvents<Policies>
 		? { readonly idempotencyKey: string }
 		: { readonly idempotencyKey?: never };
 
@@ -521,7 +523,16 @@ type Definition<
 			Observed,
 			Enabled
 		>;
-	} & { [E in keyof Policies]: { readonly idempotency?: Policies[E] } };
+	} & {
+		[E in keyof Policies]: Partial<
+			Readonly<
+				Record<
+					"from" | "to" | "authorize" | "guard" | "patch" | "writeRelated" | "ensures",
+					unknown
+				>
+			>
+		> & { readonly idempotency?: Policies[E] };
+	};
 	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
 };
 
@@ -827,7 +838,7 @@ export function defineMachine<
 	Authorizers extends Record<string, unknown> = Record<never, never>,
 	Readers extends Record<string, unknown> = Record<never, never>,
 	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<never, never>,
+	const Policies extends Record<string, unknown> = Record<string, unknown>,
 >(
 	definition: Definition<
 		Tx,
@@ -872,7 +883,7 @@ export function defineMachine<
 	Authorizers extends Record<string, unknown> = Record<never, never>,
 	Readers extends Record<string, unknown> = Record<never, never>,
 	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<never, never>,
+	const Policies extends Record<string, unknown> = Record<string, unknown>,
 >(
 	definition: Definition<
 		Tx,
@@ -1257,7 +1268,11 @@ export function defineMachine<
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid entity");
 		const from = row === undefined ? null : (Reflect.get(row, stateKey) as State);
 
-		if (rule.idempotency && from !== null && !validStates.has(from))
+		if (
+			rule.idempotency &&
+			row !== undefined &&
+			(typeof from !== "string" || !validStates.has(from))
+		)
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid state");
 		const to = rule.idempotency ? rule.to : checkSource(row, from, command.event, creation);
 		const context: RuntimeContext = {
@@ -1337,7 +1352,7 @@ export function defineMachine<
 		if (rule.guard) await rule.guard(context);
 		const patch = rule.patch ? await rule.patch(context) : undefined;
 		if (patch)
-			for (const key of Object.keys(patch)) {
+			for (const key of Object.getOwnPropertyNames(patch)) {
 				if (
 					key === idKey ||
 					key === stateKey ||

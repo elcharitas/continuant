@@ -920,3 +920,102 @@ defineMachine({
 		},
 	},
 });
+
+// Explicit type arguments must not prohibit enabled command keys.
+const explicitlyIdempotent = defineMachine<
+	Transaction,
+	string,
+	Row,
+	undefined,
+	"id",
+	"status",
+	readonly ["pending", "approved"],
+	{ approve: readonly ["pending"]; ordinary: readonly ["pending"] },
+	{ approve: "approved"; ordinary: "approved" }
+>({
+	name: "explicit-idempotency",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				handle: ({ previous }) => previous.row,
+			},
+		},
+		ordinary: { from: ["pending"], to: "approved" },
+	},
+});
+async function explicitlyIdempotentTypes(tx: Transaction) {
+	const row = await explicitlyIdempotent.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		idempotencyKey: "key",
+	});
+	const destination: "approved" = row.status;
+	void destination;
+	explicitlyIdempotent.send(tx, { id: "x", event: "ordinary", actor: { id: "me" } });
+}
+void explicitlyIdempotentTypes;
+
+// Observed machines also support explicit generic annotations.
+const explicitlyObserved = defineMachine<
+	Transaction,
+	string,
+	Row,
+	undefined,
+	"id",
+	"status",
+	readonly ["pending", "approved"],
+	{ approve: readonly ["pending"] },
+	{ approve: "approved" },
+	never,
+	{ total: number }
+>({
+	name: "explicit-observed-idempotency",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	observe: ({ tx }) => {
+		const native: Transaction = tx;
+		void native;
+		return { total: 1 };
+	},
+	invariants: { valid: (observation) => observation.total > 0 },
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				handle: ({ previous }) => previous.row,
+			},
+		},
+	},
+});
+async function explicitlyObservedTypes(tx: Transaction) {
+	const result = await explicitlyObserved.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		idempotencyKey: "key",
+	});
+	const destination: "approved" = result.status;
+	void destination;
+	explicitlyObserved.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error Explicit generics still constrain key values.
+		idempotencyKey: 42,
+	});
+}
+void explicitlyObservedTypes;

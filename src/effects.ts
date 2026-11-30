@@ -84,6 +84,8 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 	const leaseMs = definition.leaseMs;
 	const retentionMs = definition.maximumIdempotencyAgeMs;
 	const name = definition.name;
+	// Escape the name so its separator cannot be mistaken for an ID.
+	const prefix = `${name.replaceAll("%", "%25").replaceAll(":", "%3A")}:`;
 
 	function prepare(
 		tx: Tx,
@@ -99,7 +101,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 			id: input.id,
 			snapshot: input.snapshot,
 			fingerprint: input.fingerprint,
-			idempotencyKey: `${name}:${input.id}`,
+			idempotencyKey: `${prefix}${input.id}`,
 		});
 	}
 
@@ -110,7 +112,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
 		const claim = await journal.claim(id, now, leaseMs);
 		if (claim.status !== "claimed") return claim;
 		const operation = claim.operation;
-		if (operation.id !== id || operation.idempotencyKey !== `${name}:${id}` || !claim.token) {
+		if (operation.id !== id || operation.idempotencyKey !== `${prefix}${id}` || !claim.token) {
 			throw new TypeError("Journal returned an inconsistent operation claim");
 		}
 		let outcome: EffectOutcome<Result>;
