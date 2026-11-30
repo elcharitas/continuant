@@ -23,7 +23,8 @@
 	"scripts": {
 		"build": "bun build src/index.ts src/effects.ts --outdir dist --target browser --minify --splitting",
 		"typecheck": "bun build --check --target bun --packages external --outdir .check src/index.ts src/effects.ts test/types.ts",
-		"test": "bun test"
+		"test": "bun test",
+		"test:mutations": "bun run test/mutations.ts"
 	},
 	"packageManager": "bun@1.4.4",
 	"license": "MIT",

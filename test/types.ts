@@ -3,6 +3,8 @@
 // An unused expect-error fails if invalid usage is accepted.
 import type {
 	Context,
+	IdempotencyContext,
+	IdentifiedExecution,
 	QueryAuthorizationContext,
 	QueryContext,
 	SaveContext,
@@ -1019,3 +1021,89 @@ async function explicitlyObservedTypes(tx: Transaction) {
 	});
 }
 void explicitlyObservedTypes;
+
+const idempotentCreation = defineMachine({
+	name: "idempotent-creation-types",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	create: ({ id, to, idempotency }) => {
+		const destination: "pending" | "approved" = to;
+		if (idempotency) {
+			const metadata: IdempotencyContext = idempotency;
+			// @ts-expect-error Writer metadata is immutable.
+			metadata.attempt = 2;
+		}
+		return { id, status: destination, count: 0, reviewedBy: "" };
+	},
+	events: {
+		create: {
+			from: [null],
+			to: "pending",
+			guard: ({ row, from }) => {
+				const absent: undefined = row;
+				const source: null = from;
+				void absent;
+				void source;
+			},
+			idempotency: {
+				identify: ({ id, key, fingerprint, tx }) => {
+					const transaction: Transaction = tx;
+					const identity: string = id;
+					void transaction;
+					void identity;
+					return { key, fingerprint, attempt: 1 };
+				},
+				handle: ({ previous, isRetry }) => {
+					const destination: "pending" = previous.row.status;
+					const retry: boolean = isRetry;
+					void destination;
+					void retry;
+					// @ts-expect-error Previous rows are borrowed and immutable.
+					previous.row.count++;
+					return previous.row;
+				},
+			},
+		},
+	},
+});
+async function creationIdempotencyTypes(tx: Transaction) {
+	const result = await idempotentCreation.send(tx, {
+		id: "new",
+		event: "create",
+		actor: { id: "actor" },
+		idempotencyKey: "create-command",
+	});
+	const destination: "pending" = result.status;
+	void destination;
+	// @ts-expect-error Creation also requires its command identity.
+	idempotentCreation.send(tx, { id: "new", event: "create", actor: { id: "actor" } });
+}
+void creationIdempotencyTypes;
+
+function identifiedExecutionTypes(row: Row) {
+	const valid: IdentifiedExecution<Row> = {
+		key: "key",
+		fingerprint: "fp",
+		attempt: 1,
+		previous: { row },
+	};
+	// @ts-expect-error Attempt counters cannot be strings.
+	const wrongAttempt: IdentifiedExecution<Row> = { key: "key", fingerprint: "fp", attempt: "1" };
+	// @ts-expect-error Identification must retain the computed fingerprint.
+	const missingFingerprint: IdentifiedExecution<Row> = { key: "key", attempt: 1 };
+	const wrongPrevious: IdentifiedExecution<Row> = {
+		key: "key",
+		fingerprint: "fp",
+		attempt: 1,
+		// @ts-expect-error A previous result must be a complete row.
+		previous: { row: { id: "x" } },
+	};
+	void valid;
+	void wrongAttempt;
+	void missingFingerprint;
+	void wrongPrevious;
+}
+void identifiedExecutionTypes;
