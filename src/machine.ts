@@ -1,4 +1,5 @@
 import { ContinuantError, InvariantError, QueryInvariantError } from "./errors.js";
+import { fingerprint } from "./fingerprint.js";
 export type Awaitable<T> = T | PromiseLike<T>;
 export type Actor = Readonly<{ id: string; type?: string }>;
 // Validation uses a structural protocol with no schema dependency.
@@ -43,6 +44,27 @@ export type Patch<Row, Protected extends keyof Row = never> = Readonly<
 	Partial<Omit<Row, Protected>> & { [Key in Protected]?: never }
 >;
 
+export type IdempotencyIdentity = Readonly<{ key: string; fingerprint: string }>;
+export type IdempotencyContext = IdempotencyIdentity &
+	Readonly<{ attempt: number; isRetry: boolean }>;
+export type PreviousExecution<Row> = Readonly<{ row: Readonly<Row> }>;
+export type IdentifiedExecution<Row> = IdempotencyIdentity &
+	Readonly<{ attempt: number; previous?: PreviousExecution<Row> }>;
+export type IdentifyContext<Input, Tx, Id> = IdempotencyIdentity &
+	Readonly<{ tx: Tx; id: Id; machine: string; event: string; input: Input; actor: Actor }>;
+export type Idempotency<Row, Input, Tx, Id> = {
+	readonly identify: (
+		context: IdentifyContext<Input, Tx, Id>,
+	) => Awaitable<IdentifiedExecution<Row>>;
+	readonly handle?: (
+		context: IdentifyContext<Input, Tx, Id> & {
+			readonly attempt: number;
+			readonly isRetry: boolean;
+			readonly previous: PreviousExecution<Row>;
+		},
+	) => Awaitable<Readonly<Row>>;
+};
+
 export type SaveContext<Row, Tx, Id, State extends string> = {
 	readonly tx: Tx;
 	readonly id: Id;
@@ -50,6 +72,7 @@ export type SaveContext<Row, Tx, Id, State extends string> = {
 	readonly from: State;
 	readonly to: State;
 	readonly patch: Patch<Row> | undefined;
+	readonly idempotency?: IdempotencyContext;
 };
 
 // Each execution borrows its row, input, actor, and transaction.
@@ -70,6 +93,7 @@ export interface Context<
 	readonly from: From;
 	readonly to: State;
 	readonly now: Date;
+	readonly idempotency?: IdempotencyContext;
 }
 
 // Correlate an absent row with its null source for narrowing.
@@ -142,7 +166,12 @@ export type Rule<
 > = {
 	readonly from: readonly From[];
 	readonly to: To;
-	readonly replay?: "conflict";
+	readonly idempotency?: Idempotency<
+		Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> },
+		Input,
+		Tx,
+		Id
+	>;
 	readonly authorize?: (
 		context: PhaseContext<Row, Input, Tx, Id, State, From>,
 	) => Awaitable<void>;
@@ -178,6 +207,7 @@ export type Command<Event extends string, Input, Id, AuditEntryContext = never, 
 	readonly id: Id;
 	readonly event: Event;
 	readonly actor: Actor;
+	readonly idempotencyKey?: string;
 	// With no typed hook, Entry defaults to never and disables auditing.
 	readonly auditEntry?: [Entry] extends [never]
 		? never
@@ -346,6 +376,14 @@ type PersistedContext<Row, Input, Tx, Id, State extends string, From extends Sta
 	"row"
 > & { readonly row: Readonly<Row> };
 
+type IdempotentEvents<Policies> = {
+	[E in keyof Policies]: unknown extends Policies[E] ? never : E;
+}[keyof Policies];
+type IdempotencyCommand<Event, Policies> =
+	Event extends IdempotentEvents<Policies>
+		? { readonly idempotencyKey: string }
+		: { readonly idempotencyKey?: never };
+
 // Infer transition literals before typing their callbacks.
 type EventRule<
 	Row,
@@ -359,6 +397,7 @@ type EventRule<
 	To extends State,
 	Observation,
 	Observed extends boolean,
+	Enabled extends boolean = false,
 > = Omit<
 	Rule<
 		Row,
@@ -372,8 +411,21 @@ type EventRule<
 		NoInfer<Observation>,
 		StateKey
 	>,
-	"from" | "to" | "ensures"
+	"from" | "to" | "ensures" | "authorize" | "idempotency"
 > & {
+	readonly idempotency?: Enabled extends true
+		? Idempotency<Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> }, Input, Tx, Id>
+		: never;
+	readonly authorize?: (
+		context: PhaseContext<
+			Row,
+			Input,
+			Tx,
+			Id,
+			State,
+			Enabled extends true ? State | Extract<From[number], null> : From[number]
+		>,
+	) => Awaitable<void>;
 	readonly from: From;
 	readonly to: To;
 	readonly ensures?: Observed extends true
@@ -405,6 +457,8 @@ type Definition<
 	Entry,
 	Observation,
 	Observed extends boolean,
+	Policies extends Record<string, unknown> = Record<never, never>,
+	Enabled extends boolean = false,
 > = {
 	readonly name: string;
 	readonly key: Key;
@@ -464,9 +518,10 @@ type Definition<
 			From[E],
 			To[E],
 			Observation,
-			Observed
+			Observed,
+			Enabled
 		>;
-	};
+	} & { [E in keyof Policies]: { readonly idempotency?: Policies[E] } };
 	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
 };
 
@@ -490,6 +545,7 @@ type Machine<
 	From extends Sources<State>,
 	To extends Destinations<State>,
 	Entry,
+	Policies extends Record<string, unknown> = Record<never, never>,
 > = {
 	readonly name: string;
 	readonly graph: {
@@ -513,7 +569,8 @@ type Machine<
 				From[E][number]
 			> & { readonly event: E; readonly to: To[E] },
 			NoInfer<Entry>
-		>,
+		> &
+			IdempotencyCommand<NoInfer<E>, Policies>,
 	) => Promise<Result<Row, StateKey, To[E]>>;
 };
 
@@ -682,6 +739,7 @@ export function defineMachine<
 	Authorizers extends Record<string, unknown> = {},
 	Readers extends Record<string, unknown> = {},
 	Results extends Record<string, unknown> = {},
+	const Policies extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
 		Tx,
@@ -695,6 +753,96 @@ export function defineMachine<
 		To,
 		Entry,
 		Observation,
+		true,
+		Policies
+	> & {
+		readonly states: States;
+		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly observe: (
+			context: ObservationContext<OutputOf<Schema>, Tx, Id>,
+		) => Awaitable<Observation>;
+	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+export function defineMachine<
+	Tx,
+	Id,
+	Row extends object,
+	Schema = undefined,
+	const Key extends keyof Row & string = keyof Row & string,
+	const StateKey extends keyof Row & string = keyof Row & string,
+	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
+		Row[StateKey],
+		string
+	>[],
+	const From extends Sources<States[number]> = Sources<States[number]>,
+	const To extends Destinations<States[number]> = Destinations<States[number]>,
+	Entry = never,
+	Observation = unknown,
+	const Schemas extends Record<string, unknown> = {},
+	Authorizers extends Record<string, unknown> = {},
+	Readers extends Record<string, unknown> = {},
+	Results extends Record<string, unknown> = {},
+	const Policies extends Record<string, unknown> = Record<never, never>,
+>(
+	definition: Definition<
+		Tx,
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		false,
+		Policies
+	> & {
+		readonly states: States;
+		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly observe?: never;
+	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+// Infer the row and transaction from the lock callback.
+// Observer results supply all invariant and postcondition types.
+export function defineMachine<
+	Tx,
+	Id,
+	Row extends object,
+	Schema = undefined,
+	const Key extends keyof Row & string = keyof Row & string,
+	const StateKey extends keyof Row & string = keyof Row & string,
+	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
+		Row[StateKey],
+		string
+	>[],
+	const From extends Sources<States[number]> = Sources<States[number]>,
+	const To extends Destinations<States[number]> = Destinations<States[number]>,
+	Entry = never,
+	Observation = unknown,
+	const Schemas extends Record<string, unknown> = Record<never, never>,
+	Authorizers extends Record<string, unknown> = Record<never, never>,
+	Readers extends Record<string, unknown> = Record<never, never>,
+	Results extends Record<string, unknown> = Record<never, never>,
+	const Policies extends Record<string, unknown> = Record<never, never>,
+>(
+	definition: Definition<
+		Tx,
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		true,
+		Policies,
 		true
 	> & {
 		readonly states: States;
@@ -703,7 +851,7 @@ export function defineMachine<
 			context: ObservationContext<OutputOf<Schema>, Tx, Id>,
 		) => Awaitable<Observation>;
 	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry> &
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 export function defineMachine<
 	Tx,
@@ -720,10 +868,11 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
-	const Schemas extends Record<string, unknown> = {},
-	Authorizers extends Record<string, unknown> = {},
-	Readers extends Record<string, unknown> = {},
-	Results extends Record<string, unknown> = {},
+	const Schemas extends Record<string, unknown> = Record<never, never>,
+	Authorizers extends Record<string, unknown> = Record<never, never>,
+	Readers extends Record<string, unknown> = Record<never, never>,
+	Results extends Record<string, unknown> = Record<never, never>,
+	const Policies extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
 		Tx,
@@ -737,13 +886,15 @@ export function defineMachine<
 		To,
 		Entry,
 		Observation,
-		false
+		false,
+		Policies,
+		true
 	> & {
 		readonly states: States;
 		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
 	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry> &
+): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 export function defineMachine<
 	Tx,
@@ -760,12 +911,12 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
-	const Schemas extends Record<string, unknown> = {},
-	Authorizers extends Record<string, unknown> = {},
-	Readers extends Record<string, unknown> = {},
-	Results extends Record<string, unknown> = {},
->(
-	configuration:
+	const Schemas extends Record<string, unknown> = Record<never, never>,
+	Authorizers extends Record<string, unknown> = Record<never, never>,
+	Readers extends Record<string, unknown> = Record<never, never>,
+	Results extends Record<string, unknown> = Record<never, never>,
+>(value: unknown): unknown {
+	const configuration = value as
 		| (Definition<
 				Tx,
 				Id,
@@ -789,8 +940,7 @@ export function defineMachine<
 					Results
 				>;
 		  })
-		| QueryOnly<Schemas, Authorizers, Readers, Results>,
-): unknown {
+		| QueryOnly<Schemas, Authorizers, Readers, Results>;
 	if (!configuration.name) throw new ContinuantError("DEFINITION", "Machine name is required");
 	const query = compileQueries(configuration.name, configuration.queries);
 	if (configuration.events === undefined) {
@@ -934,12 +1084,31 @@ export function defineMachine<
 			sources.add(from);
 			graph.get(from)?.set(event, rule.to);
 		}
+		if (Object.hasOwn(rule, "replay"))
+			throw new ContinuantError("DEFINITION", "Use idempotency instead of replay");
+		const policy = rule.idempotency;
+		if (
+			policy !== undefined &&
+			(!policy ||
+				typeof policy !== "object" ||
+				typeof policy.identify !== "function" ||
+				(policy.handle !== undefined && typeof policy.handle !== "function"))
+		)
+			throw new ContinuantError("DEFINITION", "Invalid idempotency callbacks");
 		const postconditions = checks(rule.ensures);
 		// Caller edits must not change the compiled transition metadata.
 		rules.set(
 			event,
 			Object.freeze({
 				...rule,
+				...(policy
+					? {
+							idempotency: Object.freeze({
+								identify: policy.identify,
+								...(policy.handle ? { handle: policy.handle } : {}),
+							}),
+						}
+					: {}),
 				from: Object.freeze([...rule.from]),
 				checks: postconditions,
 				// Observers serve checks, not standalone lifecycle side effects.
@@ -992,6 +1161,35 @@ export function defineMachine<
 			throw new InvariantError(name, context.event, "$observe", phase, cause);
 		}
 	}
+	function validateResult(value: unknown, id: Id, to: State) {
+		if (value === undefined)
+			throw new ContinuantError("CONFLICT", "Entity changed before the transition completed");
+		if (
+			value === null ||
+			typeof value !== "object" ||
+			!Object.hasOwn(value, stateKey) ||
+			!Object.hasOwn(value, idKey) ||
+			Reflect.get(value, stateKey) !== to ||
+			!Object.is(Reflect.get(value, idKey), id)
+		)
+			throw new ContinuantError(
+				"CONFLICT",
+				"Persistence returned an invalid destination or identity",
+			);
+	}
+	function checkSource(
+		row: Readonly<Row> | undefined,
+		from: State | null,
+		event: Event,
+		creation: boolean,
+	) {
+		if (creation && row !== undefined)
+			throw new ContinuantError("CONFLICT", "Entity already exists");
+		const destination = graph.get(from)?.get(event);
+		if (destination === undefined)
+			throw new ContinuantError("STATE", "Event is not allowed from the current state");
+		return destination;
+	}
 	async function send<E extends Event>(
 		tx: Tx,
 		command: Command<
@@ -1024,14 +1222,30 @@ export function defineMachine<
 		if (!rule) throw new ContinuantError("STATE", "Unknown event");
 		if (typeof command.actor?.id !== "string" || !command.actor.id)
 			throw new ContinuantError("INPUT", "Actor identity is required");
+		const key = command.idempotencyKey;
+		if (rule.idempotency ? typeof key !== "string" || !key : key !== undefined)
+			throw new ContinuantError(
+				"INPUT",
+				"Idempotency keys require an enabled event and a nonempty string",
+			);
 		const input = (parse ? await parse(command.input) : command.input) as Input;
+		const identity = rule.idempotency
+			? Object.freeze({
+					key: key as string,
+					fingerprint: await fingerprint([
+						name,
+						command.event,
+						command.id,
+						command.actor,
+						input,
+					]),
+				})
+			: undefined;
 		// Shared coordination scopes must precede the entity lock.
 		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
 		// The caller owns the transaction and its isolation guarantees.
 		const row = await lock(tx, command.id);
 		const creation = rule.from[0] === null;
-		if (creation && row !== undefined)
-			throw new ContinuantError("CONFLICT", "Entity already exists");
 		if (!creation && row === undefined)
 			throw new ContinuantError("NOT_FOUND", "Entity not found");
 		if (
@@ -1042,9 +1256,10 @@ export function defineMachine<
 		)
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid entity");
 		const from = row === undefined ? null : (Reflect.get(row, stateKey) as State);
-		const to = graph.get(from)?.get(command.event);
-		if (to === undefined)
-			throw new ContinuantError("STATE", "Event is not allowed from the current state");
+
+		if (rule.idempotency && from !== null && !validStates.has(from))
+			throw new ContinuantError("CONFLICT", "Lock returned an invalid state");
+		const to = rule.idempotency ? rule.to : checkSource(row, from, command.event, creation);
 		const context: RuntimeContext = {
 			tx,
 			id: command.id,
@@ -1058,6 +1273,54 @@ export function defineMachine<
 		} as RuntimeContext;
 		if (authorize) await authorize(context);
 		if (rule.authorize) await rule.authorize(context);
+		let idempotency: IdempotencyContext | undefined;
+		if (rule.idempotency && identity) {
+			const identifyContext = {
+				tx,
+				id: command.id,
+				machine: name,
+				event: command.event,
+				input,
+				actor: command.actor,
+				...identity,
+			};
+			const identified = await rule.idempotency.identify(identifyContext);
+			if (
+				!identified ||
+				typeof identified !== "object" ||
+				!Number.isSafeInteger(identified.attempt) ||
+				identified.attempt < 1
+			)
+				throw new ContinuantError(
+					"INPUT",
+					"identify must return a positive safe integer attempt",
+				);
+			if (identified.key !== identity.key || identified.fingerprint !== identity.fingerprint)
+				throw new ContinuantError(
+					"CONFLICT",
+					"Idempotency key was reused for a different command",
+				);
+			idempotency = Object.freeze({
+				...identity,
+				attempt: identified.attempt,
+				isRetry: identified.attempt > 1,
+			});
+			Reflect.set(context, "idempotency", idempotency);
+			const previous = identified.previous;
+			if (previous !== undefined) {
+				validateResult(previous?.row, command.id, to);
+				if (!rule.idempotency.handle)
+					throw new ContinuantError("CONFLICT", "Command already completed");
+				const result = await rule.idempotency.handle({
+					...identifyContext,
+					...idempotency,
+					previous,
+				});
+				validateResult(result, command.id, to);
+				return result as Result<Row, StateKey, To[E]>;
+			}
+			checkSource(row, from, command.event, creation);
+		}
 		const observationContext = rule.observed
 			? {
 					tx,
@@ -1099,20 +1362,9 @@ export function defineMachine<
 						from,
 						to,
 						patch: patch as Patch<Row> | undefined,
+						...(idempotency ? { idempotency } : {}),
 					});
-		// A missing result reports a failed conditional write.
-		if (updated === undefined)
-			throw new ContinuantError("CONFLICT", "Entity changed before the transition completed");
-		if (
-			!Object.hasOwn(updated, stateKey) ||
-			!Object.hasOwn(updated, idKey) ||
-			Reflect.get(updated, stateKey) !== to ||
-			!Object.is(Reflect.get(updated, idKey), command.id)
-		)
-			throw new ContinuantError(
-				"CONFLICT",
-				"Persistence returned an invalid destination or identity",
-			);
+		validateResult(updated, command.id, to);
 		// Reuse the context while exposing the saved row to later hooks.
 		Reflect.set(context, "row", updated);
 		const persisted = context as unknown as Parameters<
