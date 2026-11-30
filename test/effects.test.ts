@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { defineDurableEffect } from "../src/effects.js";
 import type { EffectJournal, EffectOperation, EffectOutcome } from "../src/effects.js";
+import { defineDurableEffect } from "../src/effects.js";
 
 type Snapshot = { amount: number };
 type Result = { receipt: string };
 
-function setup() {
+function setup(name = "payment.confirm", id = "attempt") {
 	let now = 1000;
 	let operation: EffectOperation<Snapshot> | undefined;
 	let token = "";
@@ -60,7 +60,7 @@ function setup() {
 		},
 	};
 	const effect = defineDurableEffect({
-		name: "payment.confirm",
+		name,
 		journal,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
@@ -89,7 +89,7 @@ function setup() {
 		prepare: () =>
 			effect.prepare(
 				{ credit: () => {} },
-				{ id: "attempt", snapshot: { amount: 60 }, fingerprint: "authorization-1" },
+				{ id, snapshot: { amount: 60 }, fingerprint: "authorization-1" },
 			),
 		get credited() {
 			return credited;
@@ -205,4 +205,27 @@ test("reconciliation cannot recreate an operation after retention expires", asyn
 	state.delayReconciliation(1001);
 	expect((await state.effect.run("attempt")).status).toBe("uncertain");
 	expect(state.credited).toBe(0);
+});
+
+test("effect keys distinguish reserved characters in names and IDs", async () => {
+	const pairs = [
+		["a:b", "c"],
+		["a", "b:c"],
+		["a%3Ab", "c"],
+		["a%", ":b"],
+		["a", "%:b"],
+		["a:b", "%c"],
+	] as const;
+	const keys: string[] = [];
+	for (const [name, id] of pairs) {
+		const state = setup(name, id);
+		await state.prepare();
+		expect((await state.effect.run(id)).status).toBe("settled");
+		expect((await state.effect.run(id)).status).toBe("settled");
+		expect(state.credited).toBe(60);
+		keys.push(state.provider?.receipt ?? "");
+	}
+	expect(new Set(keys).size).toBe(pairs.length);
+	expect(keys[0]).toBe("a%3Ab:c");
+	expect(keys[1]).toBe("a:b:c");
 });

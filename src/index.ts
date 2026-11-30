@@ -1,25 +1,32 @@
 // Provider effects stay behind their own optional entry point.
-export { defineMachine } from "./machine.js";
-export { ContinuantError, InvariantError, QueryInvariantError } from "./errors.js";
+
 export type { ErrorCode } from "./errors.js";
+export { ContinuantError, InvariantError, QueryInvariantError } from "./errors.js";
 export type {
-	QueryAuthorizationContext,
-	QueryContext,
-	QueryEnsuresContext,
-	QueryCommand,
 	Actor,
 	AuditContext,
 	Awaitable,
 	Command,
 	Context,
 	CreateContext,
-	ObservationContext,
-	Invariant,
 	EnsuresContext,
+	Idempotency,
+	IdempotencyContext,
+	IdempotencyIdentity,
+	IdentifiedExecution,
+	IdentifyContext,
 	InputOf,
+	Invariant,
+	ObservationContext,
 	OutputOf,
 	Patch,
+	PreviousExecution,
+	QueryAuthorizationContext,
+	QueryCommand,
+	QueryContext,
+	QueryEnsuresContext,
 	Rule,
-	StandardSchema,
 	SaveContext,
+	StandardSchema,
 } from "./machine.js";
+export { defineMachine } from "./machine.js";

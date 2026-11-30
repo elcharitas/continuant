@@ -3,11 +3,14 @@
 // An unused expect-error fails if invalid usage is accepted.
 import type {
 	Context,
-	SaveContext,
-	QueryContext,
+	IdempotencyContext,
+	IdentifiedExecution,
 	QueryAuthorizationContext,
+	QueryContext,
+	SaveContext,
 } from "../src/index.js";
 import { defineMachine } from "../src/index.js";
+
 type Transaction = { readonly kind: "test" };
 type Row = { id: string; status: string; reviewedBy: string; count: number };
 // Declarations keep these checks independent of a database driver.
@@ -758,3 +761,389 @@ const inlineAccessMachine = defineMachine({
 	},
 });
 void inlineAccessMachine;
+
+// Idempotency preserves native callbacks and event-specific results.
+const idempotent = defineMachine({
+	name: "idempotent",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	input: (value: { note: string }) => value,
+	save: ({ row, to, idempotency }) => {
+		if (!idempotency) throw new Error("Missing identity");
+		const attempt: number = idempotency.attempt;
+		const retry: boolean = idempotency.isRetry;
+		void attempt;
+		void retry;
+		return { ...row, status: to };
+	},
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			authorize: ({ from, row }) => {
+				const actual: "pending" | "approved" | null = from;
+				const maybe: Readonly<Row> | undefined = row;
+				void actual;
+				void maybe;
+			},
+			guard: ({ from, row }) => {
+				const source: "pending" = from;
+				const exists: string = row.id;
+				void source;
+				void exists;
+			},
+			idempotency: {
+				identify: ({ tx, id, key, fingerprint, input }) => {
+					const native: Transaction = tx;
+					const identity: string = id;
+					void identity;
+					const note: string = input.note;
+					void native;
+					void note;
+					return { key, fingerprint, attempt: 1 };
+				},
+				handle: ({ previous }) => {
+					const destination: "approved" = previous.row.status;
+					void destination;
+					return previous.row;
+				},
+			},
+		},
+	},
+});
+async function idempotencyTypes(tx: Transaction) {
+	const result = await idempotent.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		input: { note: "approved" },
+		idempotencyKey: "command-1",
+	});
+	const destination: "approved" = result.status;
+	void destination;
+	// @ts-expect-error Enabled events require a command identity.
+	idempotent.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		input: { note: "ok" },
+	});
+	machine.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "me" },
+		input: { reviewer: "me" },
+		// @ts-expect-error Ordinary events do not accept idempotency keys.
+		idempotencyKey: "ignored",
+	});
+}
+void idempotencyTypes;
+
+// Existing explicitly narrowed event authorizers remain accepted.
+defineMachine({
+	name: "existing-authorization",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			authorize: ({ from }) => {
+				const source: "pending" = from;
+				void source;
+			},
+		},
+	},
+});
+
+const mixedIdempotency = defineMachine({
+	name: "mixed-idempotency",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to, idempotency }) => {
+		const optional: number | undefined = idempotency?.attempt;
+		void optional;
+		return { ...row, status: to };
+	},
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+			},
+		},
+		ordinary: { from: ["pending"], to: "approved" },
+	},
+});
+async function mixedIdempotencyTypes(tx: Transaction) {
+	mixedIdempotency.send(tx, { id: "x", event: "ordinary", actor: { id: "me" } });
+	mixedIdempotency.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		idempotencyKey: "key",
+	});
+	// @ts-expect-error Enabled events still require their key.
+	mixedIdempotency.send(tx, { id: "x", event: "approve", actor: { id: "me" } });
+	mixedIdempotency.send(tx, {
+		id: "x",
+		event: "ordinary",
+		actor: { id: "me" },
+		// @ts-expect-error A normal sibling must not accept ignored keys.
+		idempotencyKey: "key",
+	});
+}
+void mixedIdempotencyTypes;
+
+defineMachine({
+	name: "wrong-idempotency-result",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				// @ts-expect-error A handler cannot widen the event destination.
+				handle: () => ({ id: "x", status: "pending", reviewedBy: "me", count: 1 }),
+			},
+		},
+	},
+});
+
+// Explicit type arguments must not prohibit enabled command keys.
+const explicitlyIdempotent = defineMachine<
+	Transaction,
+	string,
+	Row,
+	undefined,
+	"id",
+	"status",
+	readonly ["pending", "approved"],
+	{ approve: readonly ["pending"]; ordinary: readonly ["pending"] },
+	{ approve: "approved"; ordinary: "approved" }
+>({
+	name: "explicit-idempotency",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				handle: ({ previous }) => previous.row,
+			},
+		},
+		ordinary: { from: ["pending"], to: "approved" },
+	},
+});
+async function explicitlyIdempotentTypes(tx: Transaction) {
+	const row = await explicitlyIdempotent.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		idempotencyKey: "key",
+	});
+	const destination: "approved" = row.status;
+	void destination;
+	explicitlyIdempotent.send(tx, { id: "x", event: "ordinary", actor: { id: "me" } });
+}
+void explicitlyIdempotentTypes;
+
+// Observed machines also support explicit generic annotations.
+const explicitlyObserved = defineMachine<
+	Transaction,
+	string,
+	Row,
+	undefined,
+	"id",
+	"status",
+	readonly ["pending", "approved"],
+	{ approve: readonly ["pending"] },
+	{ approve: "approved" },
+	never,
+	{ total: number }
+>({
+	name: "explicit-observed-idempotency",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	observe: ({ tx }) => {
+		const native: Transaction = tx;
+		void native;
+		return { total: 1 };
+	},
+	invariants: { valid: (observation) => observation.total > 0 },
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				handle: ({ previous }) => previous.row,
+			},
+		},
+	},
+});
+async function explicitlyObservedTypes(tx: Transaction) {
+	const result = await explicitlyObserved.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		idempotencyKey: "key",
+	});
+	const destination: "approved" = result.status;
+	void destination;
+	explicitlyObserved.send(tx, {
+		id: "x",
+		event: "approve",
+		actor: { id: "me" },
+		// @ts-expect-error Explicit generics still constrain key values.
+		idempotencyKey: 42,
+	});
+}
+void explicitlyObservedTypes;
+
+const idempotentCreation = defineMachine({
+	name: "idempotent-creation-types",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	create: ({ id, to, idempotency }) => {
+		const destination: "pending" | "approved" = to;
+		if (idempotency) {
+			const metadata: IdempotencyContext = idempotency;
+			// @ts-expect-error Writer metadata is immutable.
+			metadata.attempt = 2;
+		}
+		return { id, status: destination, count: 0, reviewedBy: "" };
+	},
+	events: {
+		create: {
+			from: [null],
+			to: "pending",
+			guard: ({ row, from }) => {
+				const absent: undefined = row;
+				const source: null = from;
+				void absent;
+				void source;
+			},
+			idempotency: {
+				identify: ({ id, key, fingerprint, tx }) => {
+					const transaction: Transaction = tx;
+					const identity: string = id;
+					void transaction;
+					void identity;
+					return { key, fingerprint, attempt: 1 };
+				},
+				handle: ({ previous, isRetry }) => {
+					const destination: "pending" = previous.row.status;
+					const retry: boolean = isRetry;
+					void destination;
+					void retry;
+					// @ts-expect-error Previous rows are borrowed and immutable.
+					previous.row.count++;
+					return previous.row;
+				},
+			},
+		},
+	},
+});
+async function creationIdempotencyTypes(tx: Transaction) {
+	const result = await idempotentCreation.send(tx, {
+		id: "new",
+		event: "create",
+		actor: { id: "actor" },
+		idempotencyKey: "create-command",
+	});
+	const destination: "pending" = result.status;
+	void destination;
+	// @ts-expect-error Creation also requires its command identity.
+	idempotentCreation.send(tx, { id: "new", event: "create", actor: { id: "actor" } });
+}
+void creationIdempotencyTypes;
+
+function identifiedExecutionTypes(row: Row) {
+	const valid: IdentifiedExecution<Row> = {
+		key: "key",
+		fingerprint: "fp",
+		attempt: 1,
+		previous: { row },
+	};
+	// @ts-expect-error Attempt counters cannot be strings.
+	const wrongAttempt: IdentifiedExecution<Row> = { key: "key", fingerprint: "fp", attempt: "1" };
+	// @ts-expect-error Identification must retain the computed fingerprint.
+	const missingFingerprint: IdentifiedExecution<Row> = { key: "key", attempt: 1 };
+	const wrongPrevious: IdentifiedExecution<Row> = {
+		key: "key",
+		fingerprint: "fp",
+		attempt: 1,
+		// @ts-expect-error A previous result must be a complete row.
+		previous: { row: { id: "x" } },
+	};
+	void valid;
+	void wrongAttempt;
+	void missingFingerprint;
+	void wrongPrevious;
+}
+void identifiedExecutionTypes;
+
+const permissionOnlyQuery = defineMachine({
+	name: "permission-only-query",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	observe: () => ({ valid: true }),
+	invariants: { valid: (facts) => facts.valid },
+	events: { approve: { from: ["pending"], to: "approved" } },
+	queries: {
+		find: {
+			input: (id: string) => id,
+			authorize: ({ actor }) => {
+				if (actor.id !== "reviewer") throw new Error("Forbidden");
+			},
+			read: ({ tx, input, access }) => {
+				const absent: undefined = access;
+				void absent;
+				return database.lock(tx, input);
+			},
+		},
+	},
+});
+async function permissionOnlyQueryTypes(tx: Transaction) {
+	const row = await permissionOnlyQuery.query(tx, {
+		query: "find",
+		input: "request",
+		actor: { id: "reviewer" },
+	});
+	const found: Row | undefined = row;
+	void found;
+	await permissionOnlyQuery.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "reviewer" },
+	});
+}
+void permissionOnlyQueryTypes;
