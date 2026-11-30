@@ -746,10 +746,10 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
-	const Schemas extends Record<string, unknown> = {},
-	Authorizers extends Record<string, unknown> = {},
-	Readers extends Record<string, unknown> = {},
-	Results extends Record<string, unknown> = {},
+	const Schemas extends Record<string, unknown> = Record<never, never>,
+	Authorizers extends Record<string, unknown> = Record<never, never>,
+	Readers extends Record<string, unknown> = Record<never, never>,
+	Results extends Record<string, unknown> = Record<never, never>,
 	const Policies extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
@@ -790,10 +790,10 @@ export function defineMachine<
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
 	Observation = unknown,
-	const Schemas extends Record<string, unknown> = {},
-	Authorizers extends Record<string, unknown> = {},
-	Readers extends Record<string, unknown> = {},
-	Results extends Record<string, unknown> = {},
+	const Schemas extends Record<string, unknown> = Record<never, never>,
+	Authorizers extends Record<string, unknown> = Record<never, never>,
+	Readers extends Record<string, unknown> = Record<never, never>,
+	Results extends Record<string, unknown> = Record<never, never>,
 	const Policies extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<

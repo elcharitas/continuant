@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import type { QueryAuthorizationContext, QueryContext, SaveContext } from "../src/index.js";
 import { ContinuantError, defineMachine } from "../src/index.js";
-import { createDatabase } from "./database.js";
-import type { SaveContext, QueryContext, QueryAuthorizationContext } from "../src/index.js";
 import type { Row, Transaction } from "./database.js";
+import { createDatabase } from "./database.js";
 
 function setup() {
 	return createDatabase();
@@ -1338,6 +1338,7 @@ describe("named queries", () => {
 						tx,
 						actor,
 					}: QueryAuthorizationContext<Transaction, typeof input>) => {
+						expect(tx === nativeTx).toBe(true);
 						expect(actor).toBe(actorReference);
 						return access;
 					},
