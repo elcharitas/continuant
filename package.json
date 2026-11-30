@@ -1,6 +1,6 @@
 {
 	"name": "continuant",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Continuity preservation for machine-driven APIs.",
 	"type": "module",
 	"sideEffects": false,
