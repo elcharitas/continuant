@@ -1,8 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { defineDurableEffect, type EffectJournal, type EffectOutcome } from "../src/effects.js";
+import { effectProtocol } from "../src/effect-protocol.js";
+import { defineDurableEffect } from "../src/effects.js";
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Row } from "./database.js";
+import { effectStorage } from "./effect-storage.js";
 
 function gate() {
 	let release = () => {};
@@ -38,26 +40,24 @@ for (const winner of [0, 1] as const) {
 					await resume[tx.worker].promise;
 					return row;
 				},
-				save: ({ id, from, to }) =>
-					connection
-						.query<Row, [string, string, string]>(
-							"UPDATE requests SET status = ? WHERE id = ? AND status = ? RETURNING *",
-						)
-						.get(to, id, from) ?? undefined,
+				save: ({ id, from, to }) => {
+					const saved =
+						connection
+							.query<Row, [string, string, string]>(
+								"UPDATE requests SET status = ? WHERE id = ? AND status = ? RETURNING *",
+							)
+							.get(to, id, from) ?? undefined;
+					if (saved) related++;
+					return saved;
+				},
 				events: {
 					approve: {
 						from: ["pending"],
 						to: "approved",
-						writeRelated: () => {
-							related++;
-						},
 					},
 					reject: {
 						from: ["pending"],
 						to: "rejected",
-						writeRelated: () => {
-							related++;
-						},
 					},
 				},
 			});
@@ -173,8 +173,6 @@ test("a queued duplicate sees completion after the first transaction commits", a
 for (const oldResponseFirst of [true, false]) {
 	test(`recovered effect fences a delayed provider response, old first ${oldResponseFirst}`, async () => {
 		let now = 0;
-		let token = 0;
-		let settled: EffectOutcome<string> | undefined;
 		let credit = 0;
 		let invocations = 0;
 		let reconciliations = 0;
@@ -182,43 +180,21 @@ for (const oldResponseFirst of [true, false]) {
 		const response = gate();
 		const reconciling = gate();
 		const reconciliation = gate();
-		const journal: EffectJournal<{ credit: () => void }, { amount: number }, string> = {
-			prepare() {},
-			claim(id, time) {
-				if (settled) return { status: "settled", outcome: settled };
-				if (token && time < 10) return { status: "busy" };
-				const recovered = token > 0;
-				return {
-					status: "claimed",
-					token: String(++token),
-					recovered,
-					operation: {
-						id,
-						snapshot: { amount: 60 },
-						fingerprint: "payment",
-						idempotencyKey: `payment:${id}`,
-						firstAttemptAt: 0,
-					},
-				};
-			},
-			uncertain: (_id, current) => current === String(token) && !settled,
-			async settle(_id, current, outcome, complete) {
-				if (current !== String(token) || settled) return false;
+		const store = effectStorage<{ credit: () => void }, { amount: number }, string>(
+			async (apply, commit) => {
 				let staged = credit;
-				await complete({
+				await apply({
 					credit: () => {
 						staged += 60;
 					},
 				});
-				if (current !== String(token) || settled) return false;
+				commit();
 				credit = staged;
-				settled = outcome;
-				return true;
 			},
-		};
+		);
 		const effect = defineDurableEffect({
 			name: "payment",
-			journal,
+			...store.storage,
 			leaseMs: 10,
 			maximumIdempotencyAgeMs: 100,
 			clock: () => now,
@@ -234,13 +210,17 @@ for (const oldResponseFirst of [true, false]) {
 				await reconciliation.promise;
 				return { status: "succeeded", value: "receipt" };
 			},
-			complete: ({ tx }) => tx.credit(),
+			handoff: ({ tx }) => tx.credit(),
 		});
-		const first = effect.run("operation");
+		await effect[effectProtocol].prepare(
+			{ credit: () => {} },
+			{ id: "operation", snapshot: { amount: 60 } },
+		);
+		const first = effect[effectProtocol].run("operation");
 		await invoked.promise;
-		expect((await effect.run("operation")).status).toBe("busy");
+		expect((await effect[effectProtocol].run("operation")).status).toBe("busy");
 		now = 10;
-		const recovered = effect.run("operation");
+		const recovered = effect[effectProtocol].run("operation");
 		await reconciling.promise;
 		if (oldResponseFirst) {
 			response.release();
@@ -257,7 +237,7 @@ for (const oldResponseFirst of [true, false]) {
 		expect(credit).toBe(60);
 		expect(invocations).toBe(1);
 		expect(reconciliations).toBe(1);
-		expect((await effect.run("operation")).status).toBe("settled");
+		expect((await effect[effectProtocol].run("operation")).status).toBe("settled");
 		expect(credit).toBe(60);
 	});
 }
@@ -267,29 +247,13 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 		let now = 1;
 		let invocations = 0;
 		let completions = 0;
-		const journal: EffectJournal<undefined, undefined, string> = {
-			prepare() {},
-			claim: (id) => ({
-				status: "claimed",
-				token: "current",
-				recovered: true,
-				operation: {
-					id,
-					snapshot: undefined,
-					fingerprint: "fp",
-					idempotencyKey: `boundary:${id}`,
-					firstAttemptAt: 0,
-				},
-			}),
-			uncertain: () => true,
-			settle: async (_id, _token, _outcome, complete) => {
-				await complete(undefined);
-				return true;
-			},
-		};
+		const store = effectStorage<undefined, undefined, string>(async (apply, commit) => {
+			await apply(undefined);
+			commit();
+		});
 		const effect = defineDurableEffect({
 			name: "boundary",
-			journal,
+			...store.storage,
 			leaseMs: 10,
 			maximumIdempotencyAgeMs: 100,
 			clock: () => now,
@@ -301,11 +265,21 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 				invocations++;
 				return { status: "succeeded", value: "receipt" };
 			},
-			complete: () => {
+			handoff: () => {
 				completions++;
 			},
 		});
-		expect((await effect.run("operation")).status).toBe(
+		await effect[effectProtocol].prepare(undefined, { id: "operation", snapshot: undefined });
+		const row = store.rows.get("operation");
+		if (!row) throw new Error("Missing prepared operation");
+		store.rows.set("operation", {
+			...row,
+			version: 1,
+			attempt: 1,
+			state: "uncertain",
+			firstAttemptAt: 0,
+		});
+		expect((await effect[effectProtocol].run("operation")).status).toBe(
 			reconciliationEndsAt < 100 ? "settled" : "uncertain",
 		);
 		expect(invocations).toBe(reconciliationEndsAt < 100 ? 1 : 0);

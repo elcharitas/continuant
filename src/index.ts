@@ -28,5 +28,6 @@ export type {
 	Rule,
 	SaveContext,
 	StandardSchema,
+	TransitionSuccessContext,
 } from "./machine.js";
 export { defineMachine } from "./machine.js";

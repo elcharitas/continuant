@@ -1,165 +1,521 @@
+import { type DurableEffect, effectProtocol } from "./effect-protocol.js";
+import { ContinuantError } from "./errors.js";
+
+export type {
+	DurableEffect,
+	EffectDispatchResult,
+	EffectExecution,
+	EffectInput,
+} from "./effect-protocol.js";
+
+import { fingerprint } from "./fingerprint.js";
+import { requireEffectExecution } from "./lifecycle.js";
 import type { Awaitable } from "./machine.js";
 
+/**
+ * Confirmed provider success or failure, suitable for settlement.
+ * Thrown or malformed responses leave the operation uncertain.
+ */
 export type EffectOutcome<Result> =
-	| { readonly status: "succeeded"; readonly value: Result }
-	| { readonly status: "failed"; readonly reason: string };
+	| {
+			/**
+			 * Confirmed provider success.
+			 */
+			readonly status: "succeeded";
+			/**
+			 * Application-defined result returned by the provider.
+			 */
+			readonly value: Result;
+	  }
+	| {
+			/**
+			 * Confirmed provider failure.
+			 */
+			readonly status: "failed";
+			/**
+			 * Provider or application explanation of the confirmed failure.
+			 */
+			readonly reason: string;
+	  };
 
+/**
+ * Provider lookup result used before repeating uncertain work.
+ * pending defers execution; absent permits retry within retention.
+ */
 export type Reconciliation<Result> =
 	| EffectOutcome<Result>
-	| { readonly status: "pending" }
-	| { readonly status: "absent" };
+	| {
+			/**
+			 * Provider confirms that work is still in progress; do not repeat it.
+			 */
+			readonly status: "pending";
+	  }
+	| {
+			/**
+			 * Provider confirms no operation; retry only within key retention.
+			 */
+			readonly status: "absent";
+	  };
 
-// Retries must retain the original identity and borrowed snapshot.
+/**
+ * Immutable execution metadata with a borrowed application snapshot.
+ * Continuant generates fingerprint and the stable provider key.
+ * firstAttemptAt starts when the operation is first claimed.
+ */
 export type EffectOperation<Snapshot> = {
+	/**
+	 * Stable application identity for one logical effect operation.
+	 */
 	readonly id: string;
+	/**
+	 * Borrowed immutable provider inputs used in the generated fingerprint.
+	 */
 	readonly snapshot: Readonly<Snapshot>;
+	/**
+	 * Continuant-generated provider key, stable across recovery attempts.
+	 */
 	readonly idempotencyKey: string;
+	/**
+	 * Continuant-generated digest binding effect name, id, and snapshot.
+	 */
 	readonly fingerprint: string;
+	/**
+	 * First claim timestamp in milliseconds, preserved across all retries.
+	 */
 	readonly firstAttemptAt: number;
 };
 
-export type EffectClaim<Snapshot, Result> =
-	| { readonly status: "busy" }
-	| { readonly status: "settled"; readonly outcome: EffectOutcome<Result> }
-	| {
-			readonly status: "claimed";
-			readonly operation: EffectOperation<Snapshot>;
-			// Each new claim must fence out all older workers.
-			readonly token: string;
-			readonly recovered: boolean;
-	  };
+/**
+ * Application-persisted state managed by Continuant.
+ * Preserve generated metadata and use version for conditional writes.
+ * Prepared records have no lease or first attempt timestamp.
+ */
+export type EffectRecord<Snapshot, Result> = Omit<EffectOperation<Snapshot>, "firstAttemptAt"> & {
+	/**
+	 * Generated record version; compare against stored version when saving.
+	 */
+	readonly version: number;
+	/**
+	 * Claim count; zero before execution and incremented on each claim.
+	 */
+	readonly attempt: number;
+	/**
+	 * Lifecycle state: prepared, running, uncertain, or settled.
+	 */
+	readonly state: "prepared" | "running" | "uncertain" | "settled";
+	/**
+	 * First claim time in milliseconds; null until the first attempt.
+	 */
+	readonly firstAttemptAt: number | null;
+	/**
+	 * Claim expiry in milliseconds; null outside the running state.
+	 */
+	readonly leaseUntil: number | null;
+	/**
+	 * Confirmed provider outcome, present only after settlement.
+	 */
+	readonly outcome?: EffectOutcome<Result>;
+};
 
-export interface EffectJournal<Tx, Snapshot, Result> {
-	// Persist preparation with domain changes in the supplied tx.
-	prepare(
-		tx: Tx,
-		operation: {
-			readonly id: string;
-			readonly snapshot: Readonly<Snapshot>;
-			readonly fingerprint: string;
-			readonly idempotencyKey: string;
-		},
-	): Awaitable<void>;
-	// Claim atomically; set firstAttemptAt only on the first claim.
-	claim(id: string, now: number, leaseMs: number): Awaitable<EffectClaim<Snapshot, Result>>;
-	// Only the current claim token may record an unknown outcome.
-	uncertain(id: string, token: string): Awaitable<boolean>;
-	// Fence completion and its business writes atomically.
-	settle(
-		id: string,
-		token: string,
-		outcome: EffectOutcome<Result>,
-		complete: (tx: Tx) => Awaitable<void>,
-	): Awaitable<boolean>;
-}
-
-export function defineDurableEffect<Snapshot, Result, Tx>(definition: {
-	readonly name: string;
-	readonly journal: EffectJournal<Tx, Snapshot, Result>;
-	readonly leaseMs: number;
-	readonly maximumIdempotencyAgeMs: number;
-	readonly invoke: (operation: EffectOperation<Snapshot>) => Awaitable<EffectOutcome<Result>>;
-	readonly reconcile: (operation: EffectOperation<Snapshot>) => Awaitable<Reconciliation<Result>>;
-	readonly complete: (context: {
+/**
+ * Application storage contract for durable effect records.
+ * Creation shares the machine tx; subsequent writes own their atomicity.
+ */
+export type EffectStorage<Tx, Snapshot, Result> = {
+	/**
+	 * Return the record or undefined. Preparation supplies tx; dispatch
+	 * loads committed work without a machine transaction.
+	 * @param context Operation identity and optional preparation tx.
+	 */
+	readonly load: (context: {
+		/**
+		 * Caller-owned storage context; omitted when dispatch loads work.
+		 */
+		readonly tx?: Tx;
+		/**
+		 * Stable application identity of the effect operation.
+		 */
+		readonly id: string;
+	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
+	/**
+	 * Insert the generated prepared record using the supplied machine tx.
+	 * Return it on success or undefined on a creation conflict.
+	 * @param context New record inputs and caller-owned storage context.
+	 */
+	readonly create: (context: {
+		/**
+		 * Caller-owned storage context used to prepare the effect.
+		 */
 		readonly tx: Tx;
-		readonly operation: EffectOperation<Snapshot>;
-		readonly outcome: EffectOutcome<Result>;
-	}) => Awaitable<void>;
-	readonly clock?: () => number;
-}) {
+		/**
+		 * Generated effect record to persist without changing its metadata.
+		 */
+		readonly row: EffectRecord<Snapshot, Result>;
+	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
+	/**
+	 * Atomically replace the record only if its stored version matches.
+	 * Await apply(tx), when present, exactly once in the same storage
+	 * transaction as the update; roll back failures before rejecting.
+	 * Return the saved record, or undefined on conflict without apply.
+	 * @param context Expected version, replacement record, and optional handoff.
+	 */
+	readonly save: (context: {
+		/**
+		 * Stable application identity of the effect operation.
+		 */
+		readonly id: string;
+		/**
+		 * Expected stored version required to accept this conditional update.
+		 */
+		readonly version: number;
+		/**
+		 * Generated effect record to persist without changing its metadata.
+		 */
+		readonly row: EffectRecord<Snapshot, Result>;
+		/**
+		 * Await once with the accepted save transaction shared by settlement
+		 * and business writes. Do not call when the conditional write conflicts.
+		 * @param tx Atomic storage transaction used for the confirmed handoff.
+		 */
+		readonly apply?: (tx: Tx) => Promise<void>;
+	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
+};
+
+/**
+ * Define durable provider work for machine event declarations.
+ * Continuant owns preparation, claims, recovery, and settlement.
+ * Storage must enforce conditional versions and atomic handoff writes.
+ * Provider calls run outside machine lifecycles via dispatch.
+ * Async context support is required; unsupported runtimes reject dispatch.
+ * Reconcile uncertain work before retries and respect provider retention.
+ * @param definition Provider callbacks, timing, and atomic storage hooks.
+ * @returns An opaque effect handle for machine event declarations.
+ */
+export function defineDurableEffect<Snapshot, Result, Tx>(
+	definition: EffectStorage<Tx, Snapshot, Result> & {
+		/**
+		 * Stable effect name included in fingerprints and provider keys.
+		 */
+		readonly name: string;
+		/**
+		 * Positive ownership duration in milliseconds.
+		 * Expired claims require reconciliation before repeating provider work.
+		 */
+		readonly leaseMs: number;
+		/**
+		 * Provider retention from first claim, in milliseconds.
+		 * Must exceed leaseMs; absent work beyond retention remains uncertain.
+		 */
+		readonly maximumIdempotencyAgeMs: number;
+		/**
+		 * Call the provider with the stable generated identity and snapshot.
+		 * Return confirmed success or failure; throws become uncertainty.
+		 * @param operation Generated provider identity and original snapshot.
+		 */
+		readonly invoke: (operation: EffectOperation<Snapshot>) => Awaitable<EffectOutcome<Result>>;
+		/**
+		 * Look up the provider operation before repeating recovered work.
+		 * Return success, failure, pending, or confirmed absence.
+		 * @param operation Stable identity of the uncertain provider work.
+		 */
+		readonly reconcile: (
+			operation: EffectOperation<Snapshot>,
+		) => Awaitable<Reconciliation<Result>>;
+		/**
+		 * Apply a confirmed outcome through an existing business-machine event
+		 * in the same atomic storage transaction as the effect update.
+		 * @param context Confirmed outcome, operation, and atomic save transaction.
+		 */
+		readonly handoff?: (context: {
+			/**
+			 * Atomic save transaction shared by effect settlement and business writes.
+			 */
+			readonly tx: Tx;
+			/**
+			 * Generated execution identity and original provider input snapshot.
+			 */
+			readonly operation: EffectOperation<Snapshot>;
+			/**
+			 * Confirmed outcome being persisted atomically with this handoff.
+			 */
+			readonly outcome: EffectOutcome<Result>;
+		}) => Awaitable<void>;
+		/**
+		 * Millisecond clock for leases and retention; defaults to Date.now.
+		 */
+		readonly clock?: () => number;
+	},
+): DurableEffect<Tx, Snapshot, Result> {
 	if (
+		typeof definition.name !== "string" ||
 		!definition.name ||
 		!Number.isFinite(definition.leaseMs) ||
 		definition.leaseMs <= 0 ||
 		!Number.isFinite(definition.maximumIdempotencyAgeMs) ||
-		definition.maximumIdempotencyAgeMs <= definition.leaseMs
-	) {
-		throw new RangeError("Effect name, lease, and idempotency retention are required");
-	}
-	const journal = definition.journal;
-	const invoke = definition.invoke;
-	const reconcile = definition.reconcile;
-	const complete = definition.complete;
-	const clock = definition.clock ?? Date.now;
-	const leaseMs = definition.leaseMs;
+		definition.maximumIdempotencyAgeMs <= definition.leaseMs ||
+		[
+			definition.load,
+			definition.create,
+			definition.save,
+			definition.invoke,
+			definition.reconcile,
+		].some((callback) => typeof callback !== "function") ||
+		(definition.handoff !== undefined && typeof definition.handoff !== "function") ||
+		(definition.clock !== undefined && typeof definition.clock !== "function")
+	)
+		throw new ContinuantError(
+			"DEFINITION",
+			"Effect storage, callbacks, and timing are required",
+		);
+	const { name, load, create, save, invoke, reconcile, handoff, leaseMs } = definition;
 	const retentionMs = definition.maximumIdempotencyAgeMs;
-	const name = definition.name;
-	// Escape the name so its separator cannot be mistaken for an ID.
+	const clock = definition.clock ?? Date.now;
 	const prefix = `${name.replaceAll("%", "%25").replaceAll(":", "%3A")}:`;
+	type Row = EffectRecord<Snapshot, Result>;
 
-	function prepare(
+	function conflict(message: string): never {
+		throw new ContinuantError("CONFLICT", message);
+	}
+	function time() {
+		const now = clock();
+		if (!Number.isFinite(now)) throw new ContinuantError("INPUT", "A finite clock is required");
+		return now;
+	}
+	function outcome(value: unknown): value is EffectOutcome<Result> {
+		if (!value || typeof value !== "object") return false;
+		const result = value as Record<string, unknown>;
+		return result.status === "succeeded"
+			? Object.hasOwn(result, "value")
+			: result.status === "failed" && typeof result.reason === "string";
+	}
+	async function identity(id: string, snapshot: Readonly<Snapshot>) {
+		return fingerprint(["continuant:effect:v1", name, id, snapshot]);
+	}
+	async function validate(row: Row, id: string) {
+		if (
+			!row ||
+			typeof row !== "object" ||
+			row.id !== id ||
+			row.idempotencyKey !== `${prefix}${id}` ||
+			!Number.isSafeInteger(row.version) ||
+			row.version < 0 ||
+			!Number.isSafeInteger(row.attempt) ||
+			row.attempt < 0 ||
+			!["prepared", "running", "uncertain", "settled"].includes(row.state) ||
+			(row.state === "prepared"
+				? row.attempt !== 0 || row.firstAttemptAt !== null
+				: row.attempt === 0 ||
+					!Number.isFinite(row.firstAttemptAt) ||
+					row.firstAttemptAt === null) ||
+			(row.state === "running"
+				? row.leaseUntil === null || !Number.isFinite(row.leaseUntil)
+				: row.leaseUntil !== null) ||
+			(row.state === "settled" ? !outcome(row.outcome) : row.outcome !== undefined)
+		)
+			conflict("Storage returned an invalid effect record");
+		if (row.fingerprint !== (await identity(id, row.snapshot)))
+			conflict("Storage returned an inconsistent effect fingerprint");
+		return row;
+	}
+	async function verifyWrite(row: Row, expected: Row) {
+		await validate(row, expected.id);
+		if (
+			row.version !== expected.version ||
+			row.attempt !== expected.attempt ||
+			row.state !== expected.state ||
+			row.fingerprint !== expected.fingerprint ||
+			row.firstAttemptAt !== expected.firstAttemptAt ||
+			row.leaseUntil !== expected.leaseUntil ||
+			row.outcome?.status !== expected.outcome?.status ||
+			(row.outcome?.status === "failed" &&
+				expected.outcome?.status === "failed" &&
+				row.outcome.reason !== expected.outcome.reason)
+		)
+			conflict("Storage returned an inconsistent effect update");
+	}
+	async function write(previous: Row, row: Row, operation?: EffectOperation<Snapshot>) {
+		Object.freeze(row);
+		if (!Number.isSafeInteger(row.version)) conflict("Effect version is exhausted");
+		let open = true;
+		let calls = 0;
+		let finished = false;
+		let failed = false;
+		const apply =
+			operation && handoff
+				? (tx: Tx) => {
+						const task = (async () => {
+							if (!open || ++calls !== 1) {
+								failed = true;
+								conflict("Storage must apply handoff exactly once");
+							}
+							try {
+								await handoff({
+									tx,
+									operation,
+									outcome: row.outcome as EffectOutcome<Result>,
+								});
+							} catch (error) {
+								failed = true;
+								throw error;
+							} finally {
+								finished = true;
+							}
+						})();
+						void task.catch(() => {});
+						return task;
+					}
+				: undefined;
+		try {
+			const saved = await save({
+				id: row.id,
+				version: previous.version,
+				row,
+				...(apply ? { apply } : {}),
+			});
+			if (saved === undefined) {
+				if (calls) conflict("Storage applied handoff for a rejected write");
+				return false;
+			}
+			if (apply && (calls !== 1 || !finished || failed))
+				conflict("Storage did not await a successful handoff");
+			await verifyWrite(saved, row);
+			return true;
+		} finally {
+			open = false;
+		}
+	}
+
+	async function prepare(
 		tx: Tx,
-		input: {
-			readonly id: string;
-			readonly snapshot: Readonly<Snapshot>;
-			readonly fingerprint: string;
-		},
+		input: { readonly id: string; readonly snapshot: Readonly<Snapshot> },
+		existingOnly = false,
 	) {
-		if (!input.id || !input.fingerprint)
-			throw new TypeError("Operation identity and fingerprint are required");
-		return journal.prepare(tx, {
+		if (typeof input.id !== "string" || !input.id)
+			throw new ContinuantError("INPUT", "Operation identity is required");
+		const digest = await identity(input.id, input.snapshot);
+		const existing = await load({ tx, id: input.id });
+		if (existing !== undefined) {
+			await validate(existing, input.id);
+			if (existing.fingerprint !== digest)
+				conflict("Effect identity was reused with different inputs");
+			return;
+		}
+		if (existingOnly) conflict("Completed command has no prepared effect");
+		const row: Row = {
 			id: input.id,
 			snapshot: input.snapshot,
-			fingerprint: input.fingerprint,
+			fingerprint: digest,
 			idempotencyKey: `${prefix}${input.id}`,
-		});
+			version: 0,
+			attempt: 0,
+			state: "prepared",
+			firstAttemptAt: null,
+			leaseUntil: null,
+		};
+		const created = await create({ tx, row: Object.freeze(row) });
+		if (created !== undefined) return verifyWrite(created, row);
+		const concurrent = await load({ tx, id: input.id });
+		if (concurrent === undefined) conflict("Effect creation conflicted");
+		await validate(concurrent, input.id);
+		if (concurrent.fingerprint !== digest)
+			conflict("Effect identity was reused with different inputs");
 	}
 
 	async function run(id: string) {
-		const now = clock();
-		if (!id || !Number.isFinite(now))
-			throw new TypeError("Operation identity and a finite clock are required");
-		const claim = await journal.claim(id, now, leaseMs);
-		if (claim.status !== "claimed") return claim;
-		const operation = claim.operation;
-		if (operation.id !== id || operation.idempotencyKey !== `${prefix}${id}` || !claim.token) {
-			throw new TypeError("Journal returned an inconsistent operation claim");
-		}
-		let outcome: EffectOutcome<Result>;
-		try {
+		await requireEffectExecution();
+		if (typeof id !== "string" || !id)
+			throw new ContinuantError("INPUT", "Operation identity is required");
+		const loaded = await load({ id });
+		if (loaded === undefined)
+			throw new ContinuantError("NOT_FOUND", "Effect operation not found");
+		const current = await validate(loaded, id);
+		if (current.state === "settled")
+			return {
+				status: "settled",
+				outcome: current.outcome as EffectOutcome<Result>,
+			} as const;
+		const now = time();
+		if (current.state === "running" && (current.leaseUntil as number) > now)
+			return { status: "busy" } as const;
+		const recovered = current.attempt > 0;
+		const claim: Row = {
+			...current,
+			version: current.version + 1,
+			attempt: current.attempt + 1,
+			state: "running",
+			firstAttemptAt: current.firstAttemptAt ?? now,
+			leaseUntil: now + leaseMs,
+		};
+		if (
+			!Number.isFinite(claim.leaseUntil) ||
+			!Number.isSafeInteger(claim.attempt) ||
+			!Number.isSafeInteger(claim.version + 1)
+		)
+			conflict("Effect attempt or lease is exhausted");
+		if (!(await write(current, claim))) return { status: "superseded" } as const;
+		const operation: EffectOperation<Snapshot> = Object.freeze({
+			id,
+			snapshot: claim.snapshot,
+			idempotencyKey: claim.idempotencyKey,
+			fingerprint: claim.fingerprint,
+			firstAttemptAt: claim.firstAttemptAt as number,
+		});
+		const uncertain = async () => {
+			const accepted = await write(claim, {
+				...claim,
+				version: claim.version + 1,
+				state: "uncertain",
+				leaseUntil: null,
+			});
+			return { status: accepted ? "uncertain" : "superseded" } as const;
+		};
+		async function resolveOutcome(): Promise<EffectOutcome<Result> | undefined> {
 			const age = clock() - operation.firstAttemptAt;
-			if (claim.recovered || !Number.isFinite(age) || age >= retentionMs || age < 0) {
-				// Reconcile reclaimed work before another provider invocation.
-				const recovered = await reconcile(operation);
-				if (
-					recovered.status === "pending" ||
-					(recovered.status === "absent" &&
-						(!Number.isFinite(age) || age >= retentionMs || age < 0))
-				) {
-					const accepted = await journal.uncertain(id, claim.token);
-					return { status: accepted ? "uncertain" : "superseded" } as const;
-				}
-				if (recovered.status === "absent") {
-					// Reconciliation may outlast the provider's retention window.
+			let result: Reconciliation<Result>;
+			if (recovered || !Number.isFinite(age) || age >= retentionMs || age < 0) {
+				result = await reconcile(operation);
+				if (result.status === "pending") return undefined;
+				if (result.status === "absent") {
 					const invocationAge = clock() - operation.firstAttemptAt;
 					if (
+						!Number.isFinite(age) ||
+						age >= retentionMs ||
+						age < 0 ||
 						!Number.isFinite(invocationAge) ||
 						invocationAge < 0 ||
 						invocationAge >= retentionMs
-					) {
-						const accepted = await journal.uncertain(id, claim.token);
-						return { status: accepted ? "uncertain" : "superseded" } as const;
-					}
-					outcome = await invoke(operation);
-				} else {
-					outcome = recovered;
+					)
+						return undefined;
+					result = await invoke(operation);
 				}
 			} else {
-				outcome = await invoke(operation);
+				result = await invoke(operation);
 			}
-		} catch {
-			// A lost response does not prove that the provider failed.
-			const accepted = await journal.uncertain(id, claim.token);
-			return { status: accepted ? "uncertain" : "superseded" } as const;
+			if (!outcome(result))
+				throw new TypeError("Provider returned an invalid effect outcome");
+			return result;
 		}
-		// Completion errors propagate so the journal can retry later.
-		const accepted = await journal.settle(id, claim.token, outcome, (tx) =>
-			complete({ tx, operation, outcome }),
+		let result: EffectOutcome<Result> | undefined;
+		try {
+			result = await resolveOutcome();
+		} catch {
+			return uncertain();
+		}
+		if (result === undefined) return uncertain();
+		const accepted = await write(
+			claim,
+			{
+				...claim,
+				version: claim.version + 1,
+				state: "settled",
+				leaseUntil: null,
+				outcome: result,
+			},
+			operation,
 		);
 		return accepted
-			? ({ status: "settled", outcome } as const)
+			? ({ status: "settled", outcome: result } as const)
 			: ({ status: "superseded" } as const);
 	}
-
-	return Object.freeze({ prepare, run });
+	return Object.freeze({ name, [effectProtocol]: Object.freeze({ prepare, run }) });
 }
