@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Begin Jekyll SEO tag v2.9.1 -->
+<title>Continuant documentation | Continuant</title>
+<meta name="generator" content="Jekyll v4.4.1" />
+<meta property="og:title" content="Continuant documentation" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Machine-driven APIs for TypeScript." />
+<meta name="twitter:description" property="og:description" content="Machine-driven APIs for TypeScript." />
+<link rel="canonical" href="https://elcharitas.github.io/continuant/" />
+<meta property="og:url" content="https://elcharitas.github.io/continuant/" />
+<meta property="og:site_name" content="Continuant" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta name="twitter:title" content="Continuant documentation" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","description":"Machine-driven APIs for TypeScript.","headline":"Continuant documentation","name":"Continuant","url":"https://elcharitas.github.io/continuant/"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="stylesheet" href="/continuant/assets/css/style.css?v=">
+    <!--[if lt IE 9]>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv.min.js"></script>
+    <![endif]-->
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/continuant/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <div class="wrapper">
+      <header>
+        <h1><a href="https://elcharitas.github.io/continuant/">Continuant</a></h1>
+
+        
+
+        <p>Machine-driven APIs for TypeScript.</p>
+
+        
+        <p class="view"><a href="https://github.com/elcharitas/continuant">View the Project on GitHub <small>elcharitas/continuant</small></a></p>
+        
+
+        
+
+        
+      </header>
+      <section>
+
+      <h1 id="continuant">Continuant</h1>
+
+<p>Continuant is a machine-driven API that makes business rules provable within declared boundaries. The code itself is the proof, requiring fewer tests and no separate proofs, with invariants and API requirements defined through <code class="language-plaintext highlighter-rouge">ensures</code>.</p>
+
+<p><strong>Development documentation.</strong> These examples include changes awaiting release.</p>
+
+<p><a href="https://www.npmjs.com/package/continuant">npm</a> · <a href="https://github.com/elcharitas/continuant">GitHub</a></p>
+
+<h2 id="contents">Contents</h2>
+
+<ul>
+  <li><a href="#installation">Installation</a></li>
+  <li><a href="#quickstart">Quickstart</a></li>
+  <li><a href="#storage-tx">Storage: <code class="language-plaintext highlighter-rouge">tx</code></a></li>
+  <li><a href="#validation-and-checks">Validation and checks</a></li>
+  <li><a href="#idempotency">Idempotency</a></li>
+  <li><a href="#persistence">Persistence</a></li>
+  <li><a href="#durable-effects">Durable effects</a></li>
+  <li><a href="#api-reference">API reference</a></li>
+</ul>
+
+<h2 id="installation">Installation</h2>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>bun add continuant
+</code></pre></div></div>
+
+<p>Or use npm:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>npm <span class="nb">install </span>continuant
+</code></pre></div></div>
+
+<h2 id="quickstart">Quickstart</h2>
+
+<p>This complete example uses an in-memory <code class="language-plaintext highlighter-rouge">Map</code>. The definition includes both <code class="language-plaintext highlighter-rouge">lock</code> and <code class="language-plaintext highlighter-rouge">save</code>.</p>
+
+<div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">import</span> <span class="p">{</span> <span class="nx">defineMachine</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">continuant</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">const</span> <span class="nx">tx</span> <span class="o">=</span> <span class="p">{</span>
+  <span class="na">rows</span><span class="p">:</span> <span class="k">new</span> <span class="nc">Map</span><span class="p">([</span>
+    <span class="p">[</span><span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span> <span class="na">status</span><span class="p">:</span> <span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span> <span class="p">}],</span>
+  <span class="p">]),</span>
+<span class="p">};</span>
+
+<span class="kd">const</span> <span class="nx">reviews</span> <span class="o">=</span> <span class="nf">defineMachine</span><span class="p">({</span>
+  <span class="na">name</span><span class="p">:</span> <span class="dl">"</span><span class="s2">review</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">key</span><span class="p">:</span> <span class="dl">"</span><span class="s2">id</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">state</span><span class="p">:</span> <span class="dl">"</span><span class="s2">status</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">states</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">,</span> <span class="dl">"</span><span class="s2">approved</span><span class="dl">"</span><span class="p">,</span> <span class="dl">"</span><span class="s2">rejected</span><span class="dl">"</span><span class="p">],</span>
+  <span class="na">lock</span><span class="p">:</span> <span class="p">(</span><span class="na">context</span><span class="p">:</span> <span class="k">typeof</span> <span class="nx">tx</span><span class="p">,</span> <span class="na">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nx">context</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+  <span class="p">},</span>
+  <span class="na">save</span><span class="p">:</span> <span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">id</span><span class="p">,</span> <span class="k">from</span><span class="p">,</span> <span class="nx">to</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">current</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">current</span> <span class="o">||</span> <span class="nx">current</span><span class="p">.</span><span class="nx">status</span> <span class="o">!==</span> <span class="k">from</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">return</span> <span class="kc">undefined</span><span class="p">;</span>
+    <span class="p">}</span>
+    <span class="kd">const</span> <span class="nx">saved</span> <span class="o">=</span> <span class="p">{</span> <span class="p">...</span><span class="nx">current</span><span class="p">,</span> <span class="na">status</span><span class="p">:</span> <span class="nx">to</span> <span class="p">};</span>
+    <span class="nx">tx</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="nx">saved</span><span class="p">);</span>
+    <span class="k">return</span> <span class="nx">saved</span><span class="p">;</span>
+  <span class="p">},</span>
+  <span class="na">events</span><span class="p">:</span> <span class="p">{</span>
+    <span class="na">approve</span><span class="p">:</span> <span class="p">{</span> <span class="na">from</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">],</span> <span class="na">to</span><span class="p">:</span> <span class="dl">"</span><span class="s2">approved</span><span class="dl">"</span> <span class="p">},</span>
+    <span class="na">reject</span><span class="p">:</span> <span class="p">{</span> <span class="na">from</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">],</span> <span class="na">to</span><span class="p">:</span> <span class="dl">"</span><span class="s2">rejected</span><span class="dl">"</span> <span class="p">},</span>
+  <span class="p">},</span>
+<span class="p">});</span>
+
+<span class="kd">const</span> <span class="nx">approved</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">reviews</span><span class="p">.</span><span class="nf">send</span><span class="p">(</span><span class="nx">tx</span><span class="p">,</span> <span class="p">{</span>
+  <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">event</span><span class="p">:</span> <span class="dl">"</span><span class="s2">approve</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">actor</span><span class="p">:</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">reviewer</span><span class="dl">"</span> <span class="p">},</span>
+<span class="p">});</span>
+
+<span class="nx">approved</span><span class="p">.</span><span class="nx">status</span><span class="p">;</span> <span class="c1">// Inferred as "approved".</span>
+</code></pre></div></div>
+
+<p>Sending <code class="language-plaintext highlighter-rouge">reject</code> after approval throws a <code class="language-plaintext highlighter-rouge">ContinuantError</code> with code <code class="language-plaintext highlighter-rouge">STATE</code>. The event is only allowed from <code class="language-plaintext highlighter-rouge">pending</code>.</p>
+
+<p>Continuant infers types from the callbacks: <code class="language-plaintext highlighter-rouge">tx</code>, row identity, available events, and the destination state.</p>
+
+<h2 id="storage-tx">Storage: <code class="language-plaintext highlighter-rouge">tx</code></h2>
+
+<p><code class="language-plaintext highlighter-rouge">tx</code> is the data store object you pass to <code class="language-plaintext highlighter-rouge">send(tx, command)</code>. It represents your application’s storage service for that operation. It can be a database transaction from an ORM, an in-memory transaction, or another storage implementation.</p>
+
+<p>Continuant imposes no shape on <code class="language-plaintext highlighter-rouge">tx</code> and passes the same reference to your callbacks. You define how they use it, so the same machine API works across different kinds of applications.</p>
+
+<p>We recommend a transaction that can commit or roll back related writes together. This is not required. The quickstart uses an ordinary object with a <code class="language-plaintext highlighter-rouge">Map</code>; it has no automatic rollback.</p>
+
+<p>Immediate stores need no commit step. If you use database transactions, your application owns commit and rollback. Let errors reach that boundary and await commit before reporting success. Continuant does not start or finish transactions.</p>
+
+<h2 id="validation-and-checks">Validation and checks</h2>
+
+<p>Use an <code class="language-plaintext highlighter-rouge">input</code> parser to validate and transform command input. Continuant awaits it and stops execution if it throws.</p>
+
+<p>Add <code class="language-plaintext highlighter-rouge">authorize</code> and <code class="language-plaintext highlighter-rouge">guard</code> callbacks for permissions and preconditions. Supply the actor from your application’s trusted authentication context.</p>
+
+<ul>
+  <li><code class="language-plaintext highlighter-rouge">observe</code> reads facts before and after a fresh transition.</li>
+  <li><code class="language-plaintext highlighter-rouge">invariants</code> checks those facts in both phases.</li>
+  <li>An event’s <code class="language-plaintext highlighter-rouge">ensures</code> defines its required outcome and checks it after the writes.</li>
+</ul>
+
+<p>Predicates for <code class="language-plaintext highlighter-rouge">invariants</code> and <code class="language-plaintext highlighter-rouge">ensures</code> are synchronous and must return <code class="language-plaintext highlighter-rouge">true</code> to pass. Perform asynchronous reads in <code class="language-plaintext highlighter-rouge">observe</code>.</p>
+
+<h2 id="idempotency">Idempotency</h2>
+
+<p>Enable <code class="language-plaintext highlighter-rouge">idempotency</code> on events that need to recognize repeated commands. Calls to those events supply an <code class="language-plaintext highlighter-rouge">idempotencyKey</code>.</p>
+
+<ul>
+  <li>Continuant computes a fingerprint from the machine, event, entity, actor, and parsed input.</li>
+  <li>Your <code class="language-plaintext highlighter-rouge">identify</code> callback stores or loads the generated identity and returns the attempt number and optionally <code class="language-plaintext highlighter-rouge">previous.row</code> with it.</li>
+  <li>A completed command calls your <code class="language-plaintext highlighter-rouge">handle</code> callback, which can return the stored result or throw. Without a handler, Continuant rejects completed commands.</li>
+  <li>Continuant rejects a reused key with a different fingerprint.</li>
+</ul>
+
+<p>Record completion through your existing <code class="language-plaintext highlighter-rouge">create</code> or <code class="language-plaintext highlighter-rouge">save</code> callback. Writers receive <code class="language-plaintext highlighter-rouge">idempotency</code> metadata including <code class="language-plaintext highlighter-rouge">attempt</code> and <code class="language-plaintext highlighter-rouge">isRetry</code>. A handled completed command skips transition writes.</p>
+
+<h2 id="persistence">Persistence</h2>
+
+<p><code class="language-plaintext highlighter-rouge">lock(tx, id)</code> loads a row. <code class="language-plaintext highlighter-rouge">create</code> inserts a new entity; <code class="language-plaintext highlighter-rouge">save</code> conditionally updates an existing one. Both writers receive the full transition context, including input, actor, event, and time. Perform all related business writes there using the same <code class="language-plaintext highlighter-rouge">tx</code>, then return the resulting row. Return <code class="language-plaintext highlighter-rouge">undefined</code> when the write cannot apply.</p>
+
+<p>The quickstart checks the state in memory. With a database, include that condition in the write and use appropriate locking or isolation. Continuant validates the identity and state of loaded and saved rows.</p>
+
+<p>Treat borrowed row, input, actor, and transaction references as immutable.</p>
+
+<h2 id="durable-effects">Durable effects</h2>
+
+<p>Use <code class="language-plaintext highlighter-rouge">continuant/effects</code> when a transition needs an external service to do work, such as charging a customer.</p>
+
+<p>A payment service can accept a charge even when your application loses the response. Retrying the charge without checking its outcome can charge the customer twice. Continuant keeps that unknown outcome separate from a confirmed failure.</p>
+
+<h3 id="how-it-works">How it works</h3>
+
+<ol>
+  <li>Declare the effect on an event. After <code class="language-plaintext highlighter-rouge">create</code> or <code class="language-plaintext highlighter-rouge">save</code> returns, Continuant records the work using the same <code class="language-plaintext highlighter-rouge">tx</code> and generates its fingerprint.</li>
+  <li>The machine completes auditing, final invariants, and <code class="language-plaintext highlighter-rouge">ensures</code>. If a step fails, its success hook is not called.</li>
+  <li>Continuant leaves the active machine lifecycle and calls <code class="language-plaintext highlighter-rouge">onTransitionSuccess</code>. Your hook applies the application’s storage rules and calls <code class="language-plaintext highlighter-rouge">dispatch()</code> when the prepared work can execute.</li>
+  <li>Continuant executes or reconciles the external work. For a confirmed outcome, the binding’s optional <code class="language-plaintext highlighter-rouge">onResult</code> returns a command. Continuant sends it through the current or configured machine. The outcome and command writes share one atomic storage boundary.</li>
+</ol>
+
+<h3 id="using-it-with-a-machine">Using it with a machine</h3>
+
+<p>An event such as <code class="language-plaintext highlighter-rouge">requestPayment</code> moves the order to <code class="language-plaintext highlighter-rouge">paymentPending</code> and declares the payment effect. Its checks and audit describe the accepted request. The event binding’s <code class="language-plaintext highlighter-rouge">onResult</code> can select <code class="language-plaintext highlighter-rouge">paymentSucceeded</code> or <code class="language-plaintext highlighter-rouge">paymentFailed</code> to record the eventual result.</p>
+
+<p>Events with effects require an <code class="language-plaintext highlighter-rouge">onTransitionSuccess</code> hook in TypeScript. There is no transaction interface imposed on the hook: use your application’s rules to call or defer <code class="language-plaintext highlighter-rouge">dispatch</code>. Continuant does not start a background job or infer when storage commits.</p>
+
+<p>Success hooks run after the enclosing machine lifecycles succeed. Calling a captured dispatcher inside an active machine lifecycle raises <code class="language-plaintext highlighter-rouge">LIFECYCLE</code> before executing external work.</p>
+
+<h3 id="what-happens-after-a-lost-response">What happens after a lost response?</h3>
+
+<p>The operation remains <code class="language-plaintext highlighter-rouge">uncertain</code>. Your application calls the captured dispatcher again, or retries the idempotent command to recover its dispatcher. When recovering the work, Continuant calls your <code class="language-plaintext highlighter-rouge">reconcile</code> callback to ask the external service what happened:</p>
+
+<ul>
+  <li>If it succeeded or failed, use that confirmed outcome to complete the operation.</li>
+  <li>If it is still pending, leave the operation uncertain and check again later.</li>
+  <li>If the service confirms it never happened, retry with the same idempotency key while the service still remembers that key.</li>
+</ul>
+
+<p>Once that time limit expires, Continuant leaves an absent operation uncertain instead of repeating it. Your application must resolve it.</p>
+
+<h3 id="example">Example</h3>
+
+<p>Comments describe the callbacks supplied by your application. Continuant owns the effect’s execution lifecycle.</p>
+
+<div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">import</span> <span class="p">{</span> <span class="nx">defineDurableEffect</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">continuant/effects</span><span class="dl">"</span><span class="p">;</span>
+
+<span class="kd">const</span> <span class="nx">payment</span> <span class="o">=</span> <span class="nf">defineDurableEffect</span><span class="p">({</span>
+  <span class="na">name</span><span class="p">:</span> <span class="dl">"</span><span class="s2">payment</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">leaseMs</span><span class="p">:</span> <span class="mi">30</span><span class="nx">_000</span><span class="p">,</span>
+  <span class="na">maximumIdempotencyAgeMs</span><span class="p">:</span> <span class="mi">86</span><span class="nx">_400_000</span><span class="p">,</span>
+  <span class="nf">load</span><span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">id</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="c1">// Return the stored operation using tx, or your storage service.</span>
+  <span class="p">},</span>
+  <span class="nf">create</span><span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">row</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="c1">// Insert the row. Return it, or undefined if it already exists.</span>
+  <span class="p">},</span>
+  <span class="nf">save</span><span class="p">({</span> <span class="nx">id</span><span class="p">,</span> <span class="nx">version</span><span class="p">,</span> <span class="nx">row</span><span class="p">,</span> <span class="nx">apply</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="c1">// Update only if the version matches.</span>
+    <span class="c1">// Await apply?.(tx) within the same atomic storage boundary.</span>
+    <span class="c1">// Return the saved row, or undefined on conflict.</span>
+  <span class="p">},</span>
+  <span class="nf">invoke</span><span class="p">({</span> <span class="nx">snapshot</span><span class="p">,</span> <span class="nx">idempotencyKey</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="c1">// Call the service. Return a confirmed success or failure.</span>
+  <span class="p">},</span>
+  <span class="nf">reconcile</span><span class="p">({</span> <span class="nx">snapshot</span><span class="p">,</span> <span class="nx">idempotencyKey</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="c1">// Check for success, failure, pending, or absence.</span>
+  <span class="p">},</span>
+<span class="p">});</span>
+</code></pre></div></div>
+
+<p>For an immediate store, add the event declaration and dispatch after success:</p>
+
+<div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c1">// Inside the machine definition:</span>
+<span class="nx">events</span><span class="p">:</span> <span class="p">{</span>
+  <span class="nl">requestPayment</span><span class="p">:</span> <span class="p">{</span>
+    <span class="na">from</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">],</span>
+    <span class="na">to</span><span class="p">:</span> <span class="dl">"</span><span class="s2">paymentPending</span><span class="dl">"</span><span class="p">,</span>
+    <span class="na">effects</span><span class="p">:</span> <span class="p">[{</span>
+      <span class="na">effect</span><span class="p">:</span> <span class="nx">payment</span><span class="p">,</span>
+      <span class="na">input</span><span class="p">:</span> <span class="p">({</span> <span class="nx">row</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">({</span>
+        <span class="na">id</span><span class="p">:</span> <span class="s2">`payment:</span><span class="p">${</span><span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span><span class="p">,</span>
+        <span class="na">snapshot</span><span class="p">:</span> <span class="p">{</span> <span class="na">orderId</span><span class="p">:</span> <span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="na">amount</span><span class="p">:</span> <span class="nx">row</span><span class="p">.</span><span class="nx">amount</span> <span class="p">},</span>
+      <span class="p">}),</span>
+      <span class="na">onResult</span><span class="p">:</span> <span class="p">{</span>
+        <span class="na">command</span><span class="p">:</span> <span class="p">({</span> <span class="nx">operation</span><span class="p">,</span> <span class="nx">outcome</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">({</span>
+          <span class="na">id</span><span class="p">:</span> <span class="nx">operation</span><span class="p">.</span><span class="nx">snapshot</span><span class="p">.</span><span class="nx">orderId</span><span class="p">,</span>
+          <span class="na">event</span><span class="p">:</span> <span class="nx">outcome</span><span class="p">.</span><span class="nx">status</span> <span class="o">===</span> <span class="dl">"</span><span class="s2">succeeded</span><span class="dl">"</span>
+            <span class="p">?</span> <span class="dl">"</span><span class="s2">paymentSucceeded</span><span class="dl">"</span>
+            <span class="p">:</span> <span class="dl">"</span><span class="s2">paymentFailed</span><span class="dl">"</span><span class="p">,</span>
+          <span class="na">actor</span><span class="p">:</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">payment-provider</span><span class="dl">"</span> <span class="p">},</span>
+        <span class="p">}),</span>
+      <span class="p">},</span>
+    <span class="p">}],</span>
+  <span class="p">},</span>
+<span class="p">},</span>
+<span class="nx">onTransitionSuccess</span><span class="p">:</span> <span class="p">({</span> <span class="nx">dispatch</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="nf">dispatch</span><span class="p">(),</span>
+</code></pre></div></div>
+
+<p>Call <code class="language-plaintext highlighter-rouge">dispatch()</code> after saving, or after commit if using a database transaction.</p>
+
+<p>Effect inputs must use stable IDs and snapshots so command retries refer to the same work. Completed command retries reuse existing effect records; they do not recreate missing operations.</p>
+
+<p><code class="language-plaintext highlighter-rouge">dispatch()</code> returns a result for each effect: <code class="language-plaintext highlighter-rouge">settled</code> with its recorded outcome, <code class="language-plaintext highlighter-rouge">busy</code>, <code class="language-plaintext highlighter-rouge">uncertain</code>, or <code class="language-plaintext highlighter-rouge">superseded</code>. Repeating dispatch returns a settled operation’s stored outcome.</p>
+
+<p>Effect execution requires asynchronous context support from <code class="language-plaintext highlighter-rouge">node:async_hooks</code>, available in Bun and Node.js. Runtimes without it reject effect dispatch with <code class="language-plaintext highlighter-rouge">LIFECYCLE</code>. Machines remain usable without this support.</p>
+
+<p>The <code class="language-plaintext highlighter-rouge">onResult</code> builder receives <code class="language-plaintext highlighter-rouge">operation</code> and <code class="language-plaintext highlighter-rouge">outcome</code>, without <code class="language-plaintext highlighter-rouge">tx</code>. Omit <code class="language-plaintext highlighter-rouge">machine</code> to target the current machine, or add <code class="language-plaintext highlighter-rouge">machine: receipts</code> to target another machine.</p>
+
+<h2 id="api-reference">API reference</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>API</th>
+      <th>Purpose</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">defineMachine</code></td>
+      <td>Define states, events, persistence, and checks.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">machine.send</code></td>
+      <td>Execute a command using your context.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">machine.query</code></td>
+      <td>Run a configured named query with its validation and checks.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">machine.graph.next</code></td>
+      <td>Look up an allowed destination. Does not authorize or execute a transition.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">create</code></td>
+      <td>Persist a new row for an event with <code class="language-plaintext highlighter-rouge">from: [null]</code>.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">onTransitionSuccess</code></td>
+      <td>Handle successful machine execution and dispatch its prepared effects when storage permits.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">audit</code></td>
+      <td>Persist an application-defined audit entry.</td>
+    </tr>
+  </tbody>
+</table>
+
+
+      </section>
+      <footer>
+        
+        <p>This project is maintained by <a href="https://github.com/elcharitas">elcharitas</a></p>
+        
+        <p><small>Hosted on GitHub Pages &mdash; Theme by <a href="https://github.com/orderedlist">orderedlist</a></small></p>
+      </footer>
+    </div>
+    <script src="/continuant/assets/js/scale.fix.js"></script>
+  </body>
+</html>
