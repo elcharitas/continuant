@@ -1,6 +1,6 @@
 {
 	"name": "continuant",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Continuity preservation for machine-driven APIs.",
 	"type": "module",
 	"sideEffects": false,
@@ -17,6 +17,7 @@
 	"files": [
 		"dist",
 		"src",
+		"skills",
 		"README.md",
 		"LICENSE"
 	],
@@ -34,7 +35,7 @@
 		"type": "git",
 		"url": "git+https://github.com/elcharitas/continuant.git"
 	},
-	"homepage": "https://github.com/elcharitas/continuant#readme",
+	"homepage": "https://elcharitas.github.io/continuant/",
 	"bugs": {
 		"url": "https://github.com/elcharitas/continuant/issues"
 	},

@@ -1151,7 +1151,6 @@ const generatedEffect = defineDurableEffect({
 	maximumIdempotencyAgeMs: 1000,
 	invoke: () => ({ status: "succeeded", value: "receipt" }),
 	reconcile: () => ({ status: "absent" }),
-	handoff: () => {},
 });
 function generatedEffectTypes(tx: Transaction) {
 	// @ts-expect-error Effects are executed through machine declarations.
@@ -1196,16 +1195,6 @@ const inferredPayment = defineDurableEffect({
 		return { status: "succeeded", value: { receipt: order } };
 	},
 	reconcile: () => ({ status: "absent" }),
-	handoff: ({ tx, operation, outcome }) => {
-		const kind: "test" = tx.kind;
-		const amount: number = operation.snapshot.amount;
-		if (outcome.status === "succeeded") {
-			const receipt: string = outcome.value.receipt;
-			void receipt;
-		}
-		void kind;
-		void amount;
-	},
 });
 function effectLifecycleTypes(tx: Transaction) {
 	// @ts-expect-error Preparation is internal to machine execution.
@@ -1226,7 +1215,7 @@ defineDurableEffect({
 	maximumIdempotencyAgeMs: 1000,
 	invoke: () => ({ status: "succeeded", value: "receipt" }),
 	reconcile: () => ({ status: "absent" }),
-	// @ts-expect-error Completion is named handoff.
+	// @ts-expect-error Outcome routing belongs to the event binding.
 	complete: () => {},
 });
 
@@ -1250,6 +1239,17 @@ const declarativeGood = defineMachine({
 			effects: [
 				{
 					effect: generatedEffect,
+					onResult: {
+						command: ({ operation, outcome }) => {
+							const amount: number = operation.snapshot.amount;
+							if (outcome.status === "succeeded") {
+								const receipt: string = outcome.value;
+								void receipt;
+							}
+							void amount;
+							return { id: operation.id, event: "finish", actor: { id: "provider" } };
+						},
+					},
 					input: ({ row, to }) => {
 						const status: "done" = to;
 						void status;
@@ -1470,6 +1470,281 @@ defineMachine({
 						id: row.id,
 						snapshot: { orderId: row.id, amount: row.count },
 					}),
+				},
+			],
+		},
+	},
+});
+
+const mixedEventEffects = defineMachine({
+	name: "mixed-event-effects",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved", "rejected"],
+	input: (input: { amount: number } | undefined) => input,
+	lock: database.lock,
+	create: ({ id, to, input }) => ({ id, status: to, reviewedBy: "", count: input?.amount ?? 0 }),
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	observe: ({ tx, id }) => ({ amount: 60, kind: tx.kind, id }),
+	invariants: { positive: ({ amount }) => amount > 0 },
+	audit: ({ entry }: { tx: Transaction; entry: { event: string } }) => void entry,
+	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	events: {
+		open: { from: [null], to: "pending" },
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: {
+				identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }),
+				handle: ({ previous }) => previous.row,
+			},
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row, from, to, tx }) => {
+						const current: "pending" | "approved" | "rejected" = from;
+						const target: "approved" = to;
+						const saved: "approved" = row.status;
+						// @ts-expect-error Destination inference must not widen to any.
+						const wrong: "rejected" = row.status;
+						void wrong;
+						const transaction: Transaction = tx;
+						void current;
+						void target;
+						void saved;
+						void transaction;
+						return { id: row.id, snapshot: { amount: row.count } };
+					},
+				},
+				{
+					effect: inferredPayment,
+					input: ({ row }) => ({
+						id: row.id,
+						snapshot: { orderId: row.id, amount: row.count },
+					}),
+				},
+			],
+			ensures: { amountPreserved: ({ before, after }) => before.amount === after.amount },
+		},
+		reject: { from: ["pending"], to: "rejected" },
+	},
+});
+
+async function mixedEventEffectTypes(tx: Transaction) {
+	const row = await mixedEventEffects.send(tx, {
+		id: "request",
+		event: "approve",
+		actor: { id: "reviewer" },
+		idempotencyKey: "approval",
+		auditEntry: ({ event }) => ({ event }),
+	});
+	const status: "approved" = row.status;
+	void status;
+	// @ts-expect-error Idempotent events still require a key.
+	mixedEventEffects.send(tx, { id: "request", event: "approve", actor: { id: "reviewer" } });
+	mixedEventEffects.send(tx, {
+		id: "request",
+		event: "reject",
+		actor: { id: "reviewer" },
+		// @ts-expect-error Unrelated events cannot accept idempotency keys.
+		idempotencyKey: "rejection",
+	});
+}
+void mixedEventEffectTypes;
+
+defineMachine({
+	name: "mixed-invalid-effect-snapshot",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	events: {
+		skip: { from: ["pending"], to: "approved" },
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					effect: generatedEffect,
+					// @ts-expect-error Mixed events still check each effect snapshot.
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: "invalid" } }),
+				},
+			],
+		},
+	},
+});
+
+const checkedStoreQuery = defineMachine({
+	name: "checked-store-query",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: { approve: { from: ["pending"], to: "approved" } },
+	queries: {
+		list: {
+			read: ({ tx }: { tx: Transaction }) => {
+				const native: "test" = tx.kind;
+				void native;
+				return [{ id: "request" }];
+			},
+			ensures: {
+				visible: ({ result }) => {
+					// @ts-expect-error Predicate results stay readonly.
+					result.push({ id: "other" });
+					// @ts-expect-error Reader output has no invented fields.
+					result[0]?.missing;
+					return result.every((row) => row.id.length > 0);
+				},
+			},
+		},
+	},
+});
+async function checkedStoreQueryTypes(tx: Transaction) {
+	const rows: { id: string }[] = await checkedStoreQuery.query(tx, {
+		query: "list",
+		actor: { id: "reader" },
+	});
+	void rows;
+}
+void checkedStoreQueryTypes;
+
+const routedTarget = defineMachine({
+	name: "routed-target",
+	key: "id",
+	state: "status",
+	states: ["pending", "done"],
+	lock: (_tx: Transaction, id: number) => ({ id, status: "pending" }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	input: (value: { receipt: string }) => value,
+	events: { confirm: { from: ["pending"], to: "done" } },
+});
+const routedSource = defineMachine({
+	name: "routed-source",
+	key: "id",
+	state: "status",
+	states: ["pending", "done"],
+	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	onTransitionSuccess: () => {},
+	events: {
+		request: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.amount } }),
+					onResult: {
+						machine: routedTarget,
+						command: (context) => {
+							// @ts-expect-error Routing builders cannot access storage.
+							context.tx;
+							return {
+								id: 1,
+								event: "confirm",
+								actor: { id: "provider" },
+								input: {
+									receipt:
+										context.outcome.status === "succeeded"
+											? context.outcome.value
+											: "failed",
+								},
+							};
+						},
+					},
+				},
+			],
+		},
+		skip: { from: ["pending"], to: "done" },
+	},
+});
+void routedSource;
+
+const routeStorage = {
+	name: "invalid-route",
+	key: "id" as const,
+	state: "status" as const,
+	states: ["pending", "done"] as const,
+	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	save: ({
+		row,
+		to,
+	}: SaveContext<
+		{ id: string; status: string; amount: number },
+		Transaction,
+		string,
+		"pending" | "done"
+	>) => ({ ...row, status: to }),
+	onTransitionSuccess: () => {},
+};
+defineMachine({
+	...routeStorage,
+	events: {
+		request: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.amount } }),
+					onResult: {
+						// @ts-expect-error The declaring machine has no unknown event.
+						command: () => ({
+							id: "request",
+							event: "unknown",
+							actor: { id: "provider" },
+						}),
+					},
+				},
+			],
+		},
+	},
+});
+defineMachine({
+	...routeStorage,
+	events: {
+		request: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.amount } }),
+					onResult: {
+						machine: routedTarget,
+						// @ts-expect-error Target commands require their own parsed input contract.
+						command: () => ({ id: 1, event: "confirm", actor: { id: "provider" } }),
+					},
+				},
+			],
+		},
+	},
+});
+const invalidRoutedIdentity = {
+	id: "request",
+	event: "confirm" as const,
+	actor: { id: "provider" },
+	input: { receipt: "paid" },
+};
+defineMachine({
+	...routeStorage,
+	events: {
+		request: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.amount } }),
+					onResult: {
+						machine: routedTarget,
+						// @ts-expect-error Target identity is numeric, independent of source identity.
+						command: () => invalidRoutedIdentity,
+					},
 				},
 			],
 		},

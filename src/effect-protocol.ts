@@ -1,6 +1,8 @@
+import type { EffectOperation, EffectOutcome } from "./effects.js";
 import type { Awaitable } from "./machine.js";
 
 export const effectProtocol = Symbol("continuant.effect");
+export const machineProtocol = Symbol("continuant.machine");
 
 /**
  * Stable operation id and snapshot built from a machine event.
@@ -73,27 +75,126 @@ export type DurableEffect<Tx, Snapshot, Result = unknown> = {
 			tx: Tx,
 			input: EffectInput<Snapshot>,
 			existingOnly?: boolean,
+			route?: string,
 		) => Promise<void>;
-		readonly run: (id: string) => Promise<EffectExecution<Result>>;
+		readonly run: (
+			id: string,
+			handoff?: (
+				tx: Tx,
+				operation: EffectOperation<Snapshot>,
+				outcome: EffectOutcome<Result>,
+			) => Promise<void>,
+			route?: string,
+		) => Promise<EffectExecution<Result>>;
 	};
 };
 
-export type EffectHandle<Tx = never> = DurableEffect<Tx, never>;
-export type EffectSnapshot<Effect> =
-	Effect extends DurableEffect<never, infer Snapshot> ? Snapshot : never;
-export type EffectDeclarations = Record<string, readonly EffectHandle[]>;
+export type EffectHandle<Tx = never> = {
+	readonly name: string;
+	readonly [effectProtocol]: {
+		readonly prepare: (
+			tx: Tx,
+			input: never,
+			existingOnly?: boolean,
+			route?: string,
+		) => Promise<void>;
+		readonly run: (
+			id: string,
+			handoff?: never,
+			route?: string,
+		) => Promise<EffectExecution<unknown>>;
+	};
+};
+export type EffectSnapshot<Effect> = Effect extends {
+	readonly [effectProtocol]: {
+		readonly prepare: (
+			tx: never,
+			input: EffectInput<infer Snapshot>,
+			...args: never[]
+		) => unknown;
+	};
+}
+	? Snapshot
+	: never;
+// Missing effect lists must not force every event into one array type.
+export type EffectDeclarations = Record<string, unknown>;
 export type EffectBinding<Context, Tx> = {
 	/**
 	 * Durable effect handle to prepare for this machine event.
 	 */
 	readonly effect: EffectHandle<Tx>;
+	readonly onResult?: unknown;
 	/**
 	 * Build stable operation identity and inputs from saved transition facts.
 	 * @param context Saved destination row and full transition context.
 	 */
 	readonly input: (context: Context) => Awaitable<EffectInput<unknown>>;
 };
-export type BoundEffects<Declarations extends readonly EffectHandle[], Context, Tx> = {
+export type RuntimeEffectBinding<Context, Tx> = Omit<EffectBinding<Context, Tx>, "onResult"> & {
+	readonly onResult?: {
+		readonly machine?: MachineHandle<Tx>;
+		readonly command: (context: EffectResultContext<unknown, unknown>) => Awaitable<never>;
+	};
+};
+type MachineHandle<Tx> = {
+	readonly [machineProtocol]: object;
+	readonly name: string;
+	readonly send: (tx: Tx, command: never) => Promise<unknown>;
+};
+type MachineCommand<Target> = Target extends {
+	readonly [machineProtocol]: { readonly command?: infer Command };
+}
+	? Command
+	: never;
+/**
+ * Provider identity, original snapshot, and confirmed outcome for routing.
+ * Storage is kept private; Continuant sends the returned command.
+ */
+export type EffectResultContext<Snapshot, Result> = {
+	/**
+	 * Stable execution identity and original provider inputs.
+	 */
+	readonly operation: EffectOperation<Snapshot>;
+	/**
+	 * Confirmed provider success or failure being settled.
+	 */
+	readonly outcome: EffectOutcome<Result>;
+};
+type EffectResult<Effect> = Effect extends {
+	readonly [effectProtocol]: {
+		run: (...args: never[]) => Promise<EffectExecution<infer Result>>;
+	};
+}
+	? Result
+	: never;
+type ResultRoute<Effect, Current, Tx, Target> =
+	| {
+			/**
+			 * Omitted to route to the declaring machine.
+			 */
+			readonly machine?: undefined;
+			/**
+			 * Build a command for the declaring machine without a storage context.
+			 * @param context Stable operation and confirmed provider outcome.
+			 */
+			readonly command: (
+				context: EffectResultContext<EffectSnapshot<Effect>, EffectResult<Effect>>,
+			) => Awaitable<Current>;
+	  }
+	| {
+			/**
+			 * Destination machine accepting the settlement storage context.
+			 */
+			readonly machine: Target & MachineHandle<Tx>;
+			/**
+			 * Build a command for the selected machine without a storage context.
+			 * @param context Stable operation and confirmed provider outcome.
+			 */
+			readonly command: (
+				context: EffectResultContext<EffectSnapshot<Effect>, EffectResult<Effect>>,
+			) => Awaitable<MachineCommand<Target>>;
+	  };
+export type BoundEffects<Declarations, Context, Tx, Current, Targets> = {
 	readonly [Index in keyof Declarations]: {
 		/**
 		 * Durable effect handle to prepare for this machine event.
@@ -106,6 +207,24 @@ export type BoundEffects<Declarations extends readonly EffectHandle[], Context, 
 		readonly input: (
 			context: Context,
 		) => Awaitable<EffectInput<EffectSnapshot<Declarations[Index]>>>;
+		/**
+		 * Route a confirmed outcome through a machine in the atomic save.
+		 */
+		readonly onResult?: ResultRoute<
+			Declarations[Index],
+			Current,
+			Tx,
+			Index extends keyof Targets ? Targets[Index] : unknown
+		>;
+	};
+} & {
+	readonly [Index in keyof Targets]: {
+		readonly effect?: unknown;
+		readonly input?: unknown;
+		readonly onResult?: {
+			readonly machine?: Targets[Index];
+			readonly command?: unknown;
+		};
 	};
 };
 /**

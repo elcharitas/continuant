@@ -1,4 +1,12 @@
-import type { EffectRecord, EffectStorage } from "../src/effects.js";
+import { effectProtocol } from "../src/effect-protocol.js";
+import type {
+	DurableEffect,
+	EffectOperation,
+	EffectOutcome,
+	EffectRecord,
+	EffectStorage,
+} from "../src/effects.js";
+import { defineDurableEffect } from "../src/effects.js";
 
 // Tests stage business writes and commit them with the effect row.
 export function effectStorage<Tx, Snapshot, Result>(
@@ -35,4 +43,33 @@ export function effectStorage<Tx, Snapshot, Result>(
 		},
 	};
 	return { rows, storage };
+}
+
+export function effectExecutor<Snapshot, Result, Tx>(
+	definition: Parameters<typeof defineDurableEffect<Snapshot, Result, Tx>>[0] & {
+		handoff?: (context: {
+			tx: Tx;
+			operation: EffectOperation<Snapshot>;
+			outcome: EffectOutcome<Result>;
+		}) => void | Promise<void>;
+	},
+): DurableEffect<Tx, Snapshot, Result> {
+	const { handoff, ...configuration } = definition;
+	const effect = defineDurableEffect(configuration);
+	const protocol = effect[effectProtocol];
+	return Object.freeze({
+		name: effect.name,
+		[effectProtocol]: {
+			...protocol,
+			run: (id: string) =>
+				protocol.run(
+					id,
+					handoff
+						? async (tx, operation, outcome) => {
+								await handoff({ tx, operation, outcome });
+							}
+						: undefined,
+				),
+		},
+	});
 }

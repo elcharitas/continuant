@@ -1,4 +1,33 @@
-# Changelog
+# changelog
+
+## [0.2.1](https://github.com/elcharitas/continuant/compare/v0.2.0...v0.2.1) (2026-12-01)
+
+[Documentation](https://elcharitas.github.io/continuant/)
+
+### Features
+
+- Declare durable effects on machine events and dispatch after successful execution, using application-owned storage rules.
+- Route confirmed outcomes through event-binding `onResult` commands for the current machine or another configured machine.
+- Generate effect fingerprints and provider keys internally, with fenced claims, reconciliation, and provider retention checks.
+- Ship an application skill and focused references with the npm package.
+- Publish Markdown documentation with the Minimal theme on GitHub Pages.
+
+### Fixes
+
+- Infer machine definitions that mix events with and without effects, without positional generic workarounds.
+- Preserve inferred machine types when applications emit TypeScript declarations.
+- Prevent provider execution inside active machine lifecycles and defer nested success hooks until enclosing transitions succeed.
+- Reject effect operation IDs reused across different event bindings.
+
+### Effect API migration
+
+- Replace public effect `prepare` and `run` calls with event `effects` and the `dispatch` function supplied to `onTransitionSuccess`.
+- Replace the effect journal adapter with `load`, `create`, and conditional `save` callbacks. Effect `save` must await `apply(tx)` within the same atomic storage boundary when supplied.
+- Replace effect-level `complete` or `handoff` callbacks with an event binding's `onResult` command builder. Continuant supplies the storage context internally.
+
+### Known limitation
+
+- Inline query `ensures` can require a typed reader parameter for result inference. The documentation describes that storage boundary.
 
 ## 0.2.0 (2026-11-30)
 

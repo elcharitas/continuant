@@ -39,14 +39,6 @@ function setup(failure = "", automatic = false) {
 			return { status: "succeeded", value: "receipt" };
 		},
 		reconcile: () => ({ status: "absent" }),
-		handoff: async ({ tx, operation }) => {
-			calls.push("handoff");
-			await machine.send(tx, {
-				id: operation.snapshot.orderId,
-				event: "paid",
-				actor: { id: "provider" },
-			});
-		},
 	});
 	const machine = defineMachine({
 		name: "order",
@@ -125,6 +117,16 @@ function setup(failure = "", automatic = false) {
 				effects: [
 					{
 						effect: payment,
+						onResult: {
+							command: ({ operation }) => {
+								calls.push("handoff");
+								return {
+									id: operation.snapshot.orderId,
+									event: "paid",
+									actor: { id: "provider" },
+								};
+							},
+						},
 						input: ({ row, to }) => {
 							calls.push("effect-input");
 							expect(row.status).toBe("requested");
@@ -484,4 +486,198 @@ test("late child completion cannot dispatch after its parent failed", async () =
 	release();
 	await childResult;
 	expect(invoked).toBe(false);
+});
+
+test("one provider effect routes to different machines and recovers rejected commands", async () => {
+	let now = 0;
+	let calls = 0;
+	let reject = true;
+	const tx: Tx = {
+		rows: new Map([
+			["first", { id: "first", status: "pending", amount: 60 }],
+			["second", { id: "second", status: "pending", amount: 60 }],
+			["receipt", { id: "receipt", status: "pending", amount: 60 }],
+			["notice", { id: "notice", status: "pending", amount: 60 }],
+		]),
+	};
+	const store = effectStorage<Tx, { id: string }, string>(async (apply, commit) => {
+		const staged = { rows: new Map(tx.rows) };
+		await apply(staged);
+		commit();
+		tx.rows = staged.rows;
+	});
+	const provider = defineDurableEffect({
+		name: "reusable-provider",
+		...store.storage,
+		leaseMs: 10,
+		maximumIdempotencyAgeMs: 100,
+		clock: () => now,
+		invoke: ({ snapshot }) => {
+			calls++;
+			return snapshot.id === "first"
+				? { status: "succeeded", value: "receipt" }
+				: { status: "failed", reason: "declined" };
+		},
+		reconcile: () => ({ status: "succeeded", value: "receipt" }),
+	});
+	const receipt = defineMachine({
+		name: "receipt",
+		key: "id",
+		state: "status",
+		states: ["pending", "confirmed"],
+		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		save: ({ tx: storage, id, row, to }) => {
+			const saved = { ...row, status: to };
+			storage.rows.set(id, saved);
+			return saved;
+		},
+		events: {
+			confirm: {
+				from: ["pending"],
+				to: "confirmed",
+				guard: () => {
+					if (reject) throw new Error("Confirmation rejected");
+				},
+			},
+		},
+	});
+	const notice = defineMachine({
+		name: "notice",
+		key: "id",
+		state: "status",
+		states: ["pending", "declined"],
+		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		save: ({ tx: storage, id, row, to }) => {
+			const saved = { ...row, status: to };
+			storage.rows.set(id, saved);
+			return saved;
+		},
+		events: { decline: { from: ["pending"], to: "declined" } },
+	});
+	const dispatchers: (() => Promise<readonly unknown[]>)[] = [];
+	const source = defineMachine({
+		name: "source",
+		key: "id",
+		state: "status",
+		states: ["pending", "requested"],
+		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		save: ({ tx: storage, id, row, to }) => {
+			const saved = { ...row, status: to };
+			storage.rows.set(id, saved);
+			return saved;
+		},
+		onTransitionSuccess: ({ dispatch }) => {
+			dispatchers.push(dispatch);
+		},
+		events: {
+			requestReceipt: {
+				from: ["pending"],
+				to: "requested",
+				effects: [
+					{
+						effect: provider,
+						input: ({ id }) => ({ id, snapshot: { id } }),
+						onResult: {
+							machine: receipt,
+							command: (context) => {
+								expect(Object.keys(context).sort()).toEqual([
+									"operation",
+									"outcome",
+								]);
+								expect(context.operation.snapshot.id).toBe("first");
+								expect(context.outcome.status).toBe("succeeded");
+								return {
+									id: "receipt",
+									event: "confirm",
+									actor: { id: "provider" },
+								};
+							},
+						},
+					},
+				],
+			},
+			requestNotice: {
+				from: ["pending"],
+				to: "requested",
+				effects: [
+					{
+						effect: provider,
+						input: ({ id }) => ({ id, snapshot: { id } }),
+						onResult: {
+							machine: notice,
+							command: ({ outcome }) => {
+								expect(outcome).toEqual({ status: "failed", reason: "declined" });
+								return {
+									id: "notice",
+									event: "decline",
+									actor: { id: "provider" },
+								};
+							},
+						},
+					},
+				],
+			},
+		},
+	});
+	await source.send(tx, { id: "first", event: "requestReceipt", actor: { id: "user" } });
+	await source.send(tx, { id: "second", event: "requestNotice", actor: { id: "user" } });
+	const first = dispatchers[0];
+	const second = dispatchers[1];
+	if (!first || !second) throw new Error("Missing dispatchers");
+	await expect(first()).rejects.toThrow("Confirmation rejected");
+	expect(tx.rows.get("receipt")?.status).toBe("pending");
+	expect(store.rows.get("first")?.state).toBe("running");
+	expect(await first()).toMatchObject([{ status: "busy" }]);
+	now = 11;
+	reject = false;
+	await first();
+	await first();
+	await second();
+	expect(tx.rows.get("receipt")?.status).toBe("confirmed");
+	expect(tx.rows.get("notice")?.status).toBe("declined");
+	expect(store.rows.get("first")?.state).toBe("settled");
+	expect(store.rows.get("second")?.state).toBe("settled");
+	expect(calls).toBe(2);
+});
+
+test("an operation cannot be prepared by a different event binding", async () => {
+	const state = setup();
+	await state.send();
+	const existing = state.store.rows.get("payment:order");
+	let successes = 0;
+	const other = defineMachine({
+		name: "other-source",
+		key: "id",
+		state: "status",
+		states: ["pending", "requested"],
+		lock: (_tx: Tx, id: string) => ({ id, status: "pending", amount: 60 }),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		onTransitionSuccess: ({ dispatch }) => {
+			successes++;
+			return dispatch();
+		},
+		events: {
+			request: {
+				from: ["pending"],
+				to: "requested",
+				effects: [
+					{
+						effect: state.payment,
+						input: ({ id, row }) => ({
+							id: `payment:${id}`,
+							snapshot: { orderId: id, amount: row.amount },
+						}),
+					},
+				],
+			},
+		},
+	});
+	await expect(
+		other.send(state.storage, { id: "order", event: "request", actor: { id: "user" } }),
+	).rejects.toMatchObject({ code: "CONFLICT" });
+	expect(state.store.rows.get("payment:order")).toBe(existing);
+	expect(state.calls).not.toContain("invoke");
+	expect(successes).toBe(0);
+	await state.dispatch();
+	expect(state.storage.rows.get("order")?.status).toBe("paid");
 });

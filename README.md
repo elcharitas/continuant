@@ -35,6 +35,8 @@ const row = await reviews.send(rows, {
 
 Use `authorize`, `guard`, and `ensures` to define business requirements. Declare external work through `continuant/effects`.
 
-`tx` is your storage context, from an in-memory store to a database transaction. Your application owns locking, rollback, and commit.
+`tx` is your storage context, from an in-memory store to a database transaction. Immediate stores need no commit step. For database transactions, your application owns locking, rollback, and commit.
+
+[Documentation](https://elcharitas.github.io/continuant/) · [Agent guide](skills/continuant/SKILL.md).
 
 Development: `bun test`, `bun run typecheck`, `bun run build`.

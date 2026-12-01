@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { effectProtocol } from "../src/effect-protocol.js";
 import type { EffectRecord, EffectStorage } from "../src/effects.js";
-import { defineDurableEffect } from "../src/effects.js";
+import { defineDurableEffect as defineProvider } from "../src/effects.js";
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Transaction } from "./database.js";
-import { effectStorage } from "./effect-storage.js";
+import { effectExecutor as defineDurableEffect, effectStorage } from "./effect-storage.js";
 
 type Snapshot = { amount: number; currency?: string };
 type Result = { receipt: string };
@@ -523,7 +523,7 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 			}),
 	};
 	let dispatchPayment: () => Promise<readonly unknown[]> = async () => [];
-	const effect = defineDurableEffect({
+	const effect = defineProvider({
 		name: "payment",
 		...store,
 		leaseMs: 100,
@@ -534,14 +534,6 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 			return { status: "succeeded", value: "receipt" };
 		},
 		reconcile: () => ({ status: "succeeded", value: "receipt" }),
-		handoff: ({ tx, operation }): Promise<void> =>
-			machine
-				.send(tx, {
-					id: operation.snapshot.orderId,
-					event: "paid",
-					actor: { id: "payment" },
-				})
-				.then(() => {}),
 	});
 	const machine = defineMachine({
 		name: "order",
@@ -562,7 +554,17 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 				from: ["pending"],
 				to: "requested",
 				effects: [
-					{ effect, input: ({ id }) => ({ id: "payment", snapshot: { orderId: id } }) },
+					{
+						effect,
+						input: ({ id }) => ({ id: "payment", snapshot: { orderId: id } }),
+						onResult: {
+							command: ({ operation }) => ({
+								id: operation.snapshot.orderId,
+								event: "paid",
+								actor: { id: "payment" },
+							}),
+						},
+					},
 				],
 			},
 			paid: {
@@ -716,4 +718,28 @@ test("a rejected ownership claim performs no provider work or handoff", async ()
 	expect(providerCalls).toBe(0);
 	expect(handoffs).toBe(0);
 	expect(state.operation).toBe(original);
+});
+
+test("dispatch rejects a different stored route before provider execution", async () => {
+	const state = setup();
+	const provider = defineProvider({
+		name: "routed",
+		...state.store.storage,
+		leaseMs: 100,
+		maximumIdempotencyAgeMs: 1000,
+		invoke: () => {
+			throw new Error("Provider must not run");
+		},
+		reconcile: () => ({ status: "absent" }),
+	});
+	await provider[effectProtocol].prepare(
+		{ credit: () => {} },
+		{ id: "routed", snapshot: { amount: 60 } },
+		false,
+		"first",
+	);
+	await expect(provider[effectProtocol].run("routed", undefined, "second")).rejects.toMatchObject(
+		{ code: "CONFLICT" },
+	);
+	expect(state.store.rows.get("routed")?.state).toBe("prepared");
 });
