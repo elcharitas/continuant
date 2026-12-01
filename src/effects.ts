@@ -6,6 +6,7 @@ export type {
 	EffectDispatchResult,
 	EffectExecution,
 	EffectInput,
+	EffectResultContext,
 } from "./effect-protocol.js";
 
 import { fingerprint } from "./fingerprint.js";
@@ -96,6 +97,10 @@ export type EffectRecord<Snapshot, Result> = Omit<EffectOperation<Snapshot>, "fi
 	 */
 	readonly version: number;
 	/**
+	 * Generated machine/event binding identity; preserve during recovery.
+	 */
+	readonly route?: string;
+	/**
 	 * Claim count; zero before execution and incremented on each claim.
 	 */
 	readonly attempt: number;
@@ -119,12 +124,12 @@ export type EffectRecord<Snapshot, Result> = Omit<EffectOperation<Snapshot>, "fi
 
 /**
  * Application storage contract for durable effect records.
- * Creation shares the machine tx; subsequent writes own their atomicity.
+ * Creation shares the machine storage context; later writes own atomicity.
  */
 export type EffectStorage<Tx, Snapshot, Result> = {
 	/**
 	 * Return the record or undefined. Preparation supplies tx; dispatch
-	 * loads committed work without a machine transaction.
+	 * loads saved work without a machine storage context.
 	 * @param context Operation identity and optional preparation tx.
 	 */
 	readonly load: (context: {
@@ -154,8 +159,8 @@ export type EffectStorage<Tx, Snapshot, Result> = {
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
 	/**
 	 * Atomically replace the record only if its stored version matches.
-	 * Await apply(tx), when present, exactly once in the same storage
-	 * transaction as the update; roll back failures before rejecting.
+	 * Await apply(tx), when present, exactly once in the same atomic storage
+	 * boundary as the update; leave both writes unaccepted on failure.
 	 * Return the saved record, or undefined on conflict without apply.
 	 * @param context Expected version, replacement record, and optional handoff.
 	 */
@@ -175,7 +180,7 @@ export type EffectStorage<Tx, Snapshot, Result> = {
 		/**
 		 * Await once with the accepted save transaction shared by settlement
 		 * and business writes. Do not call when the conditional write conflicts.
-		 * @param tx Atomic storage transaction used for the confirmed handoff.
+		 * @param tx Storage context shared by settlement and the routed machine command.
 		 */
 		readonly apply?: (tx: Tx) => Promise<void>;
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
@@ -222,25 +227,6 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			operation: EffectOperation<Snapshot>,
 		) => Awaitable<Reconciliation<Result>>;
 		/**
-		 * Apply a confirmed outcome through an existing business-machine event
-		 * in the same atomic storage transaction as the effect update.
-		 * @param context Confirmed outcome, operation, and atomic save transaction.
-		 */
-		readonly handoff?: (context: {
-			/**
-			 * Atomic save transaction shared by effect settlement and business writes.
-			 */
-			readonly tx: Tx;
-			/**
-			 * Generated execution identity and original provider input snapshot.
-			 */
-			readonly operation: EffectOperation<Snapshot>;
-			/**
-			 * Confirmed outcome being persisted atomically with this handoff.
-			 */
-			readonly outcome: EffectOutcome<Result>;
-		}) => Awaitable<void>;
-		/**
 		 * Millisecond clock for leases and retention; defaults to Date.now.
 		 */
 		readonly clock?: () => number;
@@ -260,14 +246,13 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			definition.invoke,
 			definition.reconcile,
 		].some((callback) => typeof callback !== "function") ||
-		(definition.handoff !== undefined && typeof definition.handoff !== "function") ||
 		(definition.clock !== undefined && typeof definition.clock !== "function")
 	)
 		throw new ContinuantError(
 			"DEFINITION",
 			"Effect storage, callbacks, and timing are required",
 		);
-	const { name, load, create, save, invoke, reconcile, handoff, leaseMs } = definition;
+	const { name, load, create, save, invoke, reconcile, leaseMs } = definition;
 	const retentionMs = definition.maximumIdempotencyAgeMs;
 	const clock = definition.clock ?? Date.now;
 	const prefix = `${name.replaceAll("%", "%25").replaceAll(":", "%3A")}:`;
@@ -288,14 +273,21 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			? Object.hasOwn(result, "value")
 			: result.status === "failed" && typeof result.reason === "string";
 	}
-	async function identity(id: string, snapshot: Readonly<Snapshot>) {
-		return fingerprint(["continuant:effect:v1", name, id, snapshot]);
+	async function identity(id: string, snapshot: Readonly<Snapshot>, route?: string) {
+		return fingerprint([
+			"continuant:effect:v1",
+			name,
+			id,
+			snapshot,
+			...(route === undefined ? [] : [route]),
+		]);
 	}
 	async function validate(row: Row, id: string) {
 		if (
 			!row ||
 			typeof row !== "object" ||
 			row.id !== id ||
+			(row.route !== undefined && typeof row.route !== "string") ||
 			row.idempotencyKey !== `${prefix}${id}` ||
 			!Number.isSafeInteger(row.version) ||
 			row.version < 0 ||
@@ -313,7 +305,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			(row.state === "settled" ? !outcome(row.outcome) : row.outcome !== undefined)
 		)
 			conflict("Storage returned an invalid effect record");
-		if (row.fingerprint !== (await identity(id, row.snapshot)))
+		if (row.fingerprint !== (await identity(id, row.snapshot, row.route)))
 			conflict("Storage returned an inconsistent effect fingerprint");
 		return row;
 	}
@@ -321,6 +313,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		await validate(row, expected.id);
 		if (
 			row.version !== expected.version ||
+			row.route !== expected.route ||
 			row.attempt !== expected.attempt ||
 			row.state !== expected.state ||
 			row.fingerprint !== expected.fingerprint ||
@@ -333,7 +326,16 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		)
 			conflict("Storage returned an inconsistent effect update");
 	}
-	async function write(previous: Row, row: Row, operation?: EffectOperation<Snapshot>) {
+	async function write(
+		previous: Row,
+		row: Row,
+		operation?: EffectOperation<Snapshot>,
+		handoff?: (
+			tx: Tx,
+			operation: EffectOperation<Snapshot>,
+			outcome: EffectOutcome<Result>,
+		) => Promise<void>,
+	) {
 		Object.freeze(row);
 		if (!Number.isSafeInteger(row.version)) conflict("Effect version is exhausted");
 		let open = true;
@@ -349,11 +351,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 								conflict("Storage must apply handoff exactly once");
 							}
 							try {
-								await handoff({
-									tx,
-									operation,
-									outcome: row.outcome as EffectOutcome<Result>,
-								});
+								await handoff(tx, operation, row.outcome as EffectOutcome<Result>);
 							} catch (error) {
 								failed = true;
 								throw error;
@@ -389,10 +387,11 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		tx: Tx,
 		input: { readonly id: string; readonly snapshot: Readonly<Snapshot> },
 		existingOnly = false,
+		route?: string,
 	) {
 		if (typeof input.id !== "string" || !input.id)
 			throw new ContinuantError("INPUT", "Operation identity is required");
-		const digest = await identity(input.id, input.snapshot);
+		const digest = await identity(input.id, input.snapshot, route);
 		const existing = await load({ tx, id: input.id });
 		if (existing !== undefined) {
 			await validate(existing, input.id);
@@ -405,6 +404,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			id: input.id,
 			snapshot: input.snapshot,
 			fingerprint: digest,
+			...(route === undefined ? {} : { route }),
 			idempotencyKey: `${prefix}${input.id}`,
 			version: 0,
 			attempt: 0,
@@ -421,7 +421,15 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			conflict("Effect identity was reused with different inputs");
 	}
 
-	async function run(id: string) {
+	async function run(
+		id: string,
+		handoff?: (
+			tx: Tx,
+			operation: EffectOperation<Snapshot>,
+			outcome: EffectOutcome<Result>,
+		) => Promise<void>,
+		route?: string,
+	) {
 		await requireEffectExecution();
 		if (typeof id !== "string" || !id)
 			throw new ContinuantError("INPUT", "Operation identity is required");
@@ -429,6 +437,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		if (loaded === undefined)
 			throw new ContinuantError("NOT_FOUND", "Effect operation not found");
 		const current = await validate(loaded, id);
+		if (current.route !== route) conflict("Effect belongs to a different machine binding");
 		if (current.state === "settled")
 			return {
 				status: "settled",
@@ -512,6 +521,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 				outcome: result,
 			},
 			operation,
+			handoff,
 		);
 		return accepted
 			? ({ status: "settled", outcome: result } as const)

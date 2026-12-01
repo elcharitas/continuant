@@ -1,4 +1,5 @@
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 type Mutation = { name: string; file: string; before: string; after: string };
@@ -97,7 +98,7 @@ const mutations: Mutation[] = [
 	{
 		name: "accept changed stored effect inputs",
 		file: "effects.ts",
-		before: "row.fingerprint !== (await identity(id, row.snapshot))",
+		before: "row.fingerprint !== (await identity(id, row.snapshot, row.route))",
 		after: "false",
 	},
 	{
@@ -193,8 +194,8 @@ const mutations: Mutation[] = [
 	{
 		name: "recreate missing effects on command replay",
 		file: "machine.ts",
-		before: "prepare(context.tx, input as never, replay)",
-		after: "prepare(context.tx, input as never, false)",
+		before: "prepare(context.tx, input as never, replay, route)",
+		after: "prepare(context.tx, input as never, false, route)",
 	},
 	{
 		name: "skip effect input conflict detection",
@@ -292,11 +293,28 @@ const mutations: Mutation[] = [
 		before: '!field?.enumerable || !("value" in field)',
 		after: "!field?.enumerable",
 	},
+	{
+		name: "reuse an operation across event bindings",
+		file: "effects.ts",
+		before: "...(route === undefined ? [] : [route])",
+		after: "...[]",
+	},
+	{
+		name: "skip the configured destination command",
+		file: "machine.ts",
+		before: "if (target) await target.send(storage, command);",
+		after: "if (target) void command;",
+	},
+	{
+		name: "dispatch through a different stored route",
+		file: "effects.ts",
+		before: "if (current.route !== route)",
+		after: "if (false)",
+	},
 ];
 
 const root = resolve(dirname(import.meta.path), "..");
-const check = join(root, ".check");
-await mkdir(check, { recursive: true });
+const check = await mkdtemp(join(tmpdir(), "continuant-mutation-results-"));
 const scratch = await mkdtemp(join(check, "mutations-"));
 const results: { name: string; status: string; failures?: string[] }[] = [];
 const transpiler = new Bun.Transpiler({ loader: "ts" });
@@ -365,6 +383,6 @@ try {
 	await rm(scratch, { recursive: true, force: true });
 }
 if (results.length !== mutations.length || results.some((result) => result.status !== "caught")) {
-	throw new Error("Mutation checks failed; see .check/mutation-results.json");
+	throw new Error(`Mutation checks failed; see ${join(check, "mutation-results.json")}`);
 }
 console.log(`Caught ${results.length}/${mutations.length} selected mutations`);

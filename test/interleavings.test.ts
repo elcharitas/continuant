@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { effectProtocol } from "../src/effect-protocol.js";
-import { defineDurableEffect } from "../src/effects.js";
+
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Row } from "./database.js";
-import { effectStorage } from "./effect-storage.js";
+import { effectExecutor as defineDurableEffect, effectStorage } from "./effect-storage.js";
 
 function gate() {
 	let release = () => {};

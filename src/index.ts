@@ -17,6 +17,7 @@ export type {
 	IdentifyContext,
 	InputOf,
 	Invariant,
+	Machine,
 	ObservationContext,
 	OutputOf,
 	Patch,

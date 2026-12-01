@@ -1,0 +1,24 @@
+title: Continuant
+description: Machine-driven APIs for TypeScript.
+theme: jekyll-theme-minimal
+url: https://elcharitas.github.io
+baseurl: /continuant
+show_downloads: false
+markdown: kramdown
+highlighter: rouge
+sass:
+  sourcemap: never
+kramdown:
+  input: GFM
+  syntax_highlighter: rouge
+plugins:
+  - jekyll-seo-tag
+github:
+  is_project_page: true
+  repository_url: https://github.com/elcharitas/continuant
+  repository_nwo: elcharitas/continuant
+  owner_url: https://github.com/elcharitas
+  owner_name: elcharitas
+exclude:
+  - Gemfile
+  - Gemfile.lock
