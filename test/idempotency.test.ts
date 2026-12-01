@@ -130,12 +130,16 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 				input.count,
 			]);
 			record(tx, id, input.count, idempotency);
+			calls.push("related");
 			return data.lock(tx, id);
 		},
 		save: ({ tx, id, row, from, to, patch, idempotency }) => {
 			calls.push("save");
 			const result = data.save(tx, id, row, from, to, patch);
-			if (result) record(tx, id, result.count, idempotency);
+			if (result) {
+				record(tx, id, result.count, idempotency);
+				calls.push("related");
+			}
 			return result;
 		},
 		observe: () => {
@@ -158,9 +162,6 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 				patch: ({ input }) => {
 					calls.push("patch");
 					return { count: input.count, reviewedBy: actor.id };
-				},
-				writeRelated: () => {
-					calls.push("related");
 				},
 				ensures: { valid: ({ after }) => after.valid },
 				idempotency: policy,

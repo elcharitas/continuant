@@ -117,15 +117,15 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: async ({ tx, id, row, from, to, patch }) => {
+				const saved = await data.save(tx, id, row, from, to, patch);
+				expect(saved?.status).toBe("approved");
+				throw new Error("Related write failed");
+			},
 			events: {
 				approve: {
 					from: ["pending"],
 					to: "approved",
-					writeRelated: ({ row }) => {
-						expect(row.status).toBe("approved");
-						throw new Error("Related write failed");
-					},
 				},
 			},
 		});
@@ -338,7 +338,12 @@ async function setupAudited() {
 		state: "status",
 		states: ["pending", "approved", "rejected"],
 		lock: data.lock,
-		save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+		save: async ({ tx, id, row, from, to, patch, event }) => {
+			const saved = await data.save(tx, id, row, from, to, patch);
+			if (saved && event === "approve")
+				tx.connection.run("INSERT INTO related VALUES (?)", [saved.id]);
+			return saved;
+		},
 		audit: async ({ tx, entry }: { tx: Transaction; entry: AuditRecord }) => {
 			tx.connection.run("INSERT INTO audit VALUES (?)", [entry.description]);
 			if (entry.description === "fail") throw new Error("Audit write failed");
@@ -347,9 +352,6 @@ async function setupAudited() {
 			approve: {
 				from: ["pending"],
 				to: "approved",
-				writeRelated: ({ tx, row }) => {
-					tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
-				},
 			},
 			reject: { from: ["pending"], to: "rejected" },
 		},
@@ -537,22 +539,27 @@ async function observedMachine(
 		state: "status",
 		states: ["pending", "approved"],
 		lock: data.lock,
-		save: ({ tx, id, row, from, to, patch }) =>
-			options.pretendSave
+		save: async ({ tx, id, row, from, to, patch, event }) => {
+			const saved = options.pretendSave
 				? { ...row, ...patch, status: to }
-				: data.save(tx, id, row, from, to, patch),
+				: await data.save(tx, id, row, from, to, patch);
+			if (saved && event === "approve" && !options.omitRelated)
+				tx.connection.run("INSERT INTO related VALUES (?)", [saved.id]);
+			return saved;
+		},
 		create: ({ tx, id, from, row, to, patch }) => {
 			expect(from).toBeNull();
 			expect(row).toBeUndefined();
 			if (options.createConflict) return undefined;
-			return (
+			const saved =
 				tx.connection
 					.query<Row, [string, string, string, number]>(
 						"INSERT INTO requests VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING *",
 					)
 					.get(options.badCreate ? "different" : id, to, patch?.reviewedBy ?? "", 0) ??
-				undefined
-			);
+				undefined;
+			if (saved) tx.connection.run("INSERT INTO related VALUES (?)", [saved.id]);
+			return saved;
 		},
 		clock: () => now,
 		input: (value: number | undefined) => value ?? 0,
@@ -593,9 +600,6 @@ async function observedMachine(
 				from: [null],
 				to: "pending",
 				patch: ({ actor }) => ({ reviewedBy: actor.id }),
-				writeRelated: ({ tx, row }) => {
-					tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
-				},
 				ensures: {
 					created: ({ before, after, row }) =>
 						!options.creationFails &&
@@ -608,10 +612,6 @@ async function observedMachine(
 				from: ["pending"],
 				to: "approved",
 				patch: ({ row, input }) => ({ count: row.count + input }),
-				writeRelated: ({ tx, row }) => {
-					if (!options.omitRelated)
-						tx.connection.run("INSERT INTO related VALUES (?)", [row.id]);
-				},
 				ensures: {
 					admitted: ({ before, after, input, row }) =>
 						before.status === "pending" &&

@@ -215,3 +215,82 @@ test("generated fingerprint records preserve ordering laws and reject changed da
 		);
 	}
 });
+
+test("a mismatched locked identity rejects before any transition callback", async () => {
+	const calls: string[] = [];
+	const machine = defineMachine({
+		name: "locked-identity",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: (_tx: object, _id: string) => ({ id: "other", status: "pending" }),
+		authorize: () => {
+			calls.push("authorize");
+		},
+		guard: () => {
+			calls.push("guard");
+		},
+		save: ({ id, to }) => {
+			calls.push("save");
+			return { id, status: to };
+		},
+		onTransitionSuccess: () => {
+			calls.push("success");
+		},
+		events: { finish: { from: ["pending"], to: "done" } },
+	});
+	await expect(
+		machine.send(
+			{},
+			{
+				id: "requested",
+				event: "finish",
+				actor: { id: "actor" },
+			},
+		),
+	).rejects.toMatchObject({ code: "CONFLICT" });
+	expect(calls).toEqual([]);
+});
+
+test("conditional writer conflicts reject without reporting transition success", async () => {
+	let successes = 0;
+	const machine = defineMachine({
+		name: "writer-conflict",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		save: () => undefined,
+		onTransitionSuccess: () => {
+			successes++;
+		},
+		events: { finish: { from: ["pending"], to: "done" } },
+	});
+	await expect(
+		machine.send(
+			{},
+			{
+				id: "one",
+				event: "finish",
+				actor: { id: "actor" },
+			},
+		),
+	).rejects.toMatchObject({ code: "CONFLICT" });
+	expect(successes).toBe(0);
+});
+
+test("fingerprints preserve which object a repeated reference targets", async () => {
+	const left = { value: 1 };
+	const right = { value: 1 };
+	const first = { left, right, target: left };
+	const second = { left, right, target: right };
+	expect(await fingerprint(first)).not.toBe(await fingerprint(second));
+	expect(await fingerprint(first)).toBe(await fingerprint({ target: left, right, left }));
+	const firstCycle: { self?: unknown; parent?: unknown } = {};
+	const secondCycle: { self?: unknown; parent?: unknown } = {};
+	firstCycle.self = firstCycle;
+	secondCycle.parent = firstCycle;
+	expect(await fingerprint([firstCycle, secondCycle, secondCycle])).not.toBe(
+		await fingerprint([firstCycle, secondCycle, firstCycle]),
+	);
+});

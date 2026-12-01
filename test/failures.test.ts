@@ -57,17 +57,29 @@ for (const creation of [false, true]) {
 					lock: (tx: Transaction, id: string) => step("lock", () => data.lock(tx, id)),
 					authorize: () => step("authorize", () => {}),
 					guard: () => step("guard", () => {}),
-					save: ({ tx, id, row, from, to, patch }) =>
-						step("save", () => data.save(tx, id, row, from, to, patch)),
-					create: ({ tx, id, to, input }) =>
-						step("create", () => {
+					save: async ({ tx, id, row, from, to, patch }) => {
+						const saved = await step("save", () =>
+							data.save(tx, id, row, from, to, patch),
+						);
+						await step("related", () => {
+							tx.connection.run("INSERT INTO log VALUES ('related')");
+						});
+						return saved;
+					},
+					create: async ({ tx, id, to, input }) => {
+						const saved = await step("create", () => {
 							tx.connection.run("INSERT INTO requests VALUES (?, ?, '', ?)", [
 								id,
 								to,
 								input.count,
 							]);
 							return data.lock(tx, id);
-						}),
+						});
+						await step("related", () => {
+							tx.connection.run("INSERT INTO log VALUES ('related')");
+						});
+						return saved;
+					},
 					observe: ({ tx, id }) => {
 						const phase = observations++ === 0 ? "before" : "after";
 						return step(`observe-${phase}`, () => ({
@@ -92,10 +104,6 @@ for (const creation of [false, true]) {
 							authorize: () => step("event-authorize", () => {}),
 							guard: () => step("event-guard", () => {}),
 							patch: ({ input }) => step("patch", () => ({ count: input.count })),
-							writeRelated: ({ tx }) =>
-								step("related", () => {
-									tx.connection.run("INSERT INTO log VALUES ('related')");
-								}),
 							ensures: {
 								correct: () => {
 									touch("ensures");

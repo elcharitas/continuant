@@ -1,6 +1,8 @@
 // Compile-only fixtures verify inference and expected diagnostics.
 // Run through typecheck; bun test does not execute this file.
 // An unused expect-error fails if invalid usage is accepted.
+import type { EffectRecord, EffectStorage } from "../src/effects.js";
+import { defineDurableEffect } from "../src/effects.js";
 import type {
 	Context,
 	IdempotencyContext,
@@ -296,14 +298,7 @@ const lifecycle = defineMachine({
 				void absent;
 				void source;
 			},
-			writeRelated: ({ row, from, to }) => {
-				const status: "pending" = row.status;
-				const source: null = from;
-				const target: "pending" = to;
-				void status;
-				void source;
-				void target;
-			},
+
 			ensures: {
 				created: ({ before, after, row, input, from, to }) => {
 					const status: "pending" = row.status;
@@ -1147,3 +1142,336 @@ async function permissionOnlyQueryTypes(tx: Transaction) {
 	});
 }
 void permissionOnlyQueryTypes;
+
+declare const effectStore: EffectStorage<Transaction, { amount: number }, string>;
+const generatedEffect = defineDurableEffect({
+	name: "payment",
+	...effectStore,
+	leaseMs: 100,
+	maximumIdempotencyAgeMs: 1000,
+	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	reconcile: () => ({ status: "absent" }),
+	handoff: () => {},
+});
+function generatedEffectTypes(tx: Transaction) {
+	// @ts-expect-error Effects are executed through machine declarations.
+	generatedEffect.prepare(tx, { id: "payment-1", snapshot: { amount: 60 } });
+	// @ts-expect-error Effects have no public run method.
+	generatedEffect.run("payment-1");
+}
+void generatedEffectTypes;
+
+const effectRows = new Map<
+	string,
+	EffectRecord<{ orderId: string; amount: number }, { receipt: string }>
+>();
+const inferredPayment = defineDurableEffect({
+	name: "inferred-payment",
+	leaseMs: 100,
+	maximumIdempotencyAgeMs: 1000,
+	load: ({ tx, id }: { tx?: Transaction; id: string }) => {
+		const kind: "test" | undefined = tx?.kind;
+		void kind;
+		return effectRows.get(id);
+	},
+	create: ({ tx, row }) => {
+		const kind: "test" = tx.kind;
+		const amount: number = row.snapshot.amount;
+		void kind;
+		void amount;
+		return row;
+	},
+	save: async ({ id, version, row, apply }) => {
+		const identity: string = id;
+		const revision: number = version;
+		void identity;
+		void revision;
+		await apply?.({ kind: "test" });
+		return row;
+	},
+	invoke: ({ snapshot }) => {
+		const order: string = snapshot.orderId;
+		// @ts-expect-error The snapshot has no currency field.
+		snapshot.currency;
+		return { status: "succeeded", value: { receipt: order } };
+	},
+	reconcile: () => ({ status: "absent" }),
+	handoff: ({ tx, operation, outcome }) => {
+		const kind: "test" = tx.kind;
+		const amount: number = operation.snapshot.amount;
+		if (outcome.status === "succeeded") {
+			const receipt: string = outcome.value.receipt;
+			void receipt;
+		}
+		void kind;
+		void amount;
+	},
+});
+function effectLifecycleTypes(tx: Transaction) {
+	// @ts-expect-error Preparation is internal to machine execution.
+	inferredPayment.prepare(tx, { id: "payment", snapshot: { orderId: "order", amount: 60 } });
+	// @ts-expect-error Claims are private to the effect executor.
+	inferredPayment.claim(tx, "payment");
+	// @ts-expect-error Settlement is private to the effect executor.
+	inferredPayment.settle(tx, {});
+	// @ts-expect-error Run is internal to machine execution.
+	inferredPayment.run("payment");
+}
+void effectLifecycleTypes;
+
+defineDurableEffect({
+	...effectStore,
+	name: "legacy-completion",
+	leaseMs: 100,
+	maximumIdempotencyAgeMs: 1000,
+	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	reconcile: () => ({ status: "absent" }),
+	// @ts-expect-error Completion is named handoff.
+	complete: () => {},
+});
+
+const declarativeGood = defineMachine({
+	name: "order",
+	key: "id",
+	state: "status",
+	states: ["pending", "done"],
+	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	onTransitionSuccess: ({ tx, row, dispatch }) => {
+		const n: number = row.amount;
+		void n;
+		void tx;
+		void dispatch;
+	},
+	events: {
+		finish: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row, to }) => {
+						const status: "done" = to;
+						void status;
+						return { id: row.id, snapshot: { amount: row.amount } };
+					},
+				},
+			],
+		},
+	},
+});
+// @ts-expect-error Declared effects require the dispatch hook.
+const missingEffectDispatch = defineMachine({
+	name: "order",
+	key: "id",
+	state: "status",
+	states: ["pending", "done"],
+	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		finish: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.amount } }),
+				},
+			],
+		},
+	},
+});
+const wrongEffectSnapshot = defineMachine({
+	name: "order",
+	key: "id",
+	state: "status",
+	states: ["pending", "done"],
+	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	onTransitionSuccess: () => {},
+	events: {
+		finish: {
+			from: ["pending"],
+			to: "done",
+			effects: [
+				{
+					effect: generatedEffect,
+					// @ts-expect-error Input must match generatedEffect snapshot.
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: "bad" } }),
+				},
+			],
+		},
+	},
+});
+void declarativeGood;
+void missingEffectDispatch;
+void wrongEffectSnapshot;
+
+const effectConfigWithoutDispatch = {
+	name: "missing-variable-hook",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({
+		tx,
+		id,
+		row,
+		from,
+		to,
+		patch,
+	}: SaveContext<Row, Transaction, string, "pending" | "approved">) =>
+		database.save(tx, id, row, from, to, patch),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }: { row: Row }) => ({
+						id: row.id,
+						snapshot: { amount: row.count },
+					}),
+				},
+			],
+		},
+	},
+} as const;
+// @ts-expect-error Variable configs also require dispatch integration.
+defineMachine(effectConfigWithoutDispatch);
+
+const effectWithWrongTx = defineDurableEffect({
+	name: "other-storage",
+	leaseMs: 100,
+	maximumIdempotencyAgeMs: 1000,
+	load: (_context: { tx?: { wrong: true }; id: string }) =>
+		undefined as EffectRecord<{ amount: number }, string> | undefined,
+	create: ({ row }) => row,
+	save: ({ row }) => row,
+	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	reconcile: () => ({ status: "absent" }),
+});
+defineMachine({
+	name: "wrong-effect-transaction",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	onTransitionSuccess: () => {},
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					// @ts-expect-error Effect storage must accept the machine transaction.
+					effect: effectWithWrongTx,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.count } }),
+				},
+			],
+		},
+	},
+});
+
+defineMachine({
+	name: "observed-effect",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	input: (value: { amount: number }) => value,
+	save: ({ tx, id, row, from, to, patch, input, actor, event, now }) => {
+		const amount: number = input.amount;
+		const person: string = actor.id;
+		const command: "approve" = event;
+		const timestamp: Date = now;
+		void amount;
+		void person;
+		void command;
+		void timestamp;
+		return database.save(tx, id, row, from, to, patch);
+	},
+	observe: () => ({ prepared: true }),
+	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row, input, to }) => {
+						const target: "approved" = to;
+						const status: "approved" = row.status;
+						void target;
+						void status;
+						return { id: row.id, snapshot: { amount: input.amount } };
+					},
+				},
+			],
+			ensures: { prepared: ({ after }) => after.prepared },
+		},
+	},
+});
+
+// @ts-expect-error Explicit generics cannot omit the dispatch hook.
+defineMachine<Transaction, string, Row>({
+	name: "explicit-effects",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	create: ({ id, to }) => ({ id, status: to, reviewedBy: "", count: 0 }),
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: row.count } }),
+				},
+			],
+		},
+	},
+});
+
+defineMachine({
+	name: "replayed-effect-types",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	events: {
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			idempotency: { identify: ({ key, fingerprint }) => ({ key, fingerprint, attempt: 1 }) },
+			effects: [
+				{
+					effect: generatedEffect,
+					input: ({ row, from }) => {
+						const current: "pending" | "approved" = from;
+						// @ts-expect-error A replay may load a different valid state.
+						const original: "pending" = from;
+						void current;
+						void original;
+						return { id: row.id, snapshot: { amount: row.count } };
+					},
+				},
+				{
+					effect: inferredPayment,
+					input: ({ row }) => ({
+						id: row.id,
+						snapshot: { orderId: row.id, amount: row.count },
+					}),
+				},
+			],
+		},
+	},
+});
