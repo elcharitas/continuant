@@ -1,10 +1,12 @@
 # Durable effects and background execution
 
+The [complete SQLite payment example](../examples/payment.ts) demonstrates commit boundaries, command retries, lost responses, and recovery in one business graph. See [adoption](adoption.md) for guarantee ownership and code replacement.
+
 ## Define storage, validation, and provider work
 
 Import `defineDurableEffect` from `continuant/effects`. Keep the application's existing storage callbacks and provider integration. Continuant manages operation fingerprints, provider keys, fenced claims, reconciliation, and settlement. Provider handlers receive no `tx`.
 
-The following excerpt assumes `paymentStorage` implements `EffectStorage<Tx, PaymentInput, Receipt>`, and `charge` and `findCharge` call the provider:
+The following excerpt assumes `paymentStorage` implements `EffectStorage<CommandInput, PaymentInput, Receipt>`, and `charge` and `findCharge` call the provider:
 
 ```ts
 const payment = defineDurableEffect({
@@ -35,7 +37,7 @@ const payment = defineDurableEffect({
 
 ## Prepare work in the machine transaction
 
-Keep the event binding's preparation and optional `onResult`. The binding's `input` callback builds the initial operation ID and raw snapshot from saved transition facts. The effect's validator checks that snapshot before Continuant fingerprints and persists it with the machine's `tx`.
+Keep the event binding's preparation and optional `onResult`. The binding's `input` callback builds the initial operation ID and raw snapshot from saved transition facts. The effect's validator checks that snapshot before Continuant fingerprints and persists it with the machine's parsed input.
 
 ```ts
 events: {
@@ -49,7 +51,8 @@ events: {
         snapshot: { orderId: row.id, amount: row.amount },
       }),
       onResult: {
-        command: ({ operation, outcome }) => ({
+        command: ({ input, operation, outcome }) => ({
+          input,
           id: operation.snapshot.orderId,
           event: outcome.status === "succeeded"
             ? "paymentSucceeded"
@@ -67,7 +70,7 @@ onTransitionSuccess: ({ row, effects }) => {
 },
 ```
 
-`requestedEffects` above is an application collector for the current request. The success hook receives saved transition facts and a read-only array of effect names. It receives no `tx` or dispatcher closure. Events with effects require this hook in TypeScript. Failed preparation, audit, or final checks prevent the hook. The application must roll back transactional writes on failure.
+`requestedEffects` above is an application collector for the current request. The success hook receives saved transition facts and a read-only array of effect names. It receives the same parsed input as the other lifecycle callbacks. Events with effects require this hook in TypeScript. Failed preparation, audit, or final checks prevent the hook. The application must roll back transactional writes on failure.
 
 The success hook reports machine execution, not database commit. After the enclosing transaction resolves successfully, publish the collected operation references to the queue or execute them directly. Preserve the application's durable scheduling or outbox mechanism to recover a crash between commit and queue publication. Do not call the provider or release a job to workers before commit.
 
@@ -107,9 +110,26 @@ Supply exactly one of `machine` or `input`. Direct invocation does not read or c
 
 ## Preserve storage guarantees
 
-- `load({ tx, id })` reads preparation state in the machine transaction. Execution calls `load({ id })` against committed storage.
-- `create({ tx, row })` inserts the prepared record in the business transaction.
-- `save({ id, version, row, apply })` accepts only the expected stored version. When present, await `apply({ tx })` exactly once in the same atomic boundary as the outcome write. A routed-command failure must roll back both writes.
+- `load({ input, id })` reads preparation state in the machine transaction. Execution calls `load({ id })` against committed storage. Preparation input is not persisted with the provider snapshot.
+- `create({ input, row })` inserts the prepared record in the business transaction.
+- `save({ id, version, row, apply })` accepts only the expected stored version. When present, await `apply({ input })` exactly once in the same atomic boundary as the outcome write. A routed-command failure must roll back both writes. Storage supplies fresh application-defined input to `apply`; `onResult.command` receives it as `input` and builds a complete new command. The routed machine validates that command input before its lifecycle begins.
 - Preserve generated metadata and enforce conditional writes. Continuant verifies accepted records and rejects stale ownership.
 - Completed command retries recover existing preparations; they must not create missing effect records.
 - Machine-backed execution requires async context support and rejects inside active machine lifecycles. Direct input invocation intentionally bypasses that execution protocol.
+
+## Use the complete post-commit handoff
+
+The complete example's `request` method awaits the application transaction and returns the committed row and operation references. Its success hook does not execute external work. Since that endpoint requests one known effect, it can derive the operation ID from the committed row without attaching execution callbacks to the transaction.
+
+```ts
+const accepted = await application.request("42", "request-42");
+for (const job of accepted.jobs) {
+  await queue.enqueue(job);
+}
+```
+
+The queue is application-owned. A worker constructs the same machine definitions and calls `payment.send({ id: job.id, machine: orders })`. It does not repeat the original transition. A direct post-commit call can use the same operation reference when a queue is unnecessary.
+
+The example retries the original command to reuse its recorded acceptance, then demonstrates uncertain provider work, fresh-worker reconciliation, and a settled retry. Its SQLite transaction wrapper rolls back callback failures and awaits commit before returning. The demo executes serially on one connection; use the application's existing transaction/concurrency boundary in production.
+
+The in-memory database and provider fixture make the demo disposable. Use persistent application storage for restart durability. An accepted transition's durable effect record makes pending work recoverable, but the application must still arrange discovery and scheduling after a crash between commit and queue publication. The example does not claim an in-memory job list closes that gap.

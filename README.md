@@ -17,17 +17,17 @@ const reviews = defineMachine({
   key: "id",
   state: "status",
   states: ["pending", "approved"],
-  lock: ({ tx, id }: { tx: typeof rows; id: string }) => tx.get(id),
-  save: ({ tx, id, from, to }) => {
-    if (tx.get(id)?.status !== from) return;
+  lock: ({ id }: { id: string }) => rows.get(id),
+  save: ({ id, from, to }) => {
+    if (rows.get(id)?.status !== from) return;
     const row = { id, status: to };
-    tx.set(id, row);
+    rows.set(id, row);
     return row;
   },
   events: { approve: { from: ["pending"], to: "approved" } },
 });
 
-const row = await reviews.send({ tx: rows,
+const row = await reviews.send({
   id: "42", event: "approve", actor: { id: "reviewer" },
 });
 // row.status is inferred as "approved".
@@ -35,8 +35,8 @@ const row = await reviews.send({ tx: rows,
 
 Use `authorize`, `guard`, and `ensures` to define business requirements. Declare external work through `continuant/effects`.
 
-`tx` is your storage context, from an in-memory store to a database transaction. Immediate stores need no commit step. For database transactions, your application owns locking, rollback, and commit.
+`input` is application-defined and optional. Its parser returns the value shared by lifecycle callbacks. It can contain business values, dependencies, or a transaction if needed. No storage handle is required. For database transactions, your application owns locking, rollback, and commit.
 
-[Documentation](https://elcharitas.github.io/continuant/) · [Agent guide](skills/continuant/SKILL.md).
+[Documentation](https://elcharitas.github.io/continuant/) · [Agent guide](skills/continuant/SKILL.md) · [Adoption and guarantees](skills/continuant/references/adoption.md).
 
 Development: `bun test`, `bun run typecheck`, `bun run build`.

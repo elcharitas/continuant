@@ -15,7 +15,7 @@ export function effectStorage<Tx, Snapshot, Result>(
 	type Row = EffectRecord<Snapshot, Result>;
 	const rows = new Map<string, Row>();
 	const stale = new Error("Stale effect write");
-	const storage: EffectStorage<Tx, Snapshot, Result> = {
+	const storage: EffectStorage<{ tx: Tx; value?: unknown }, Snapshot, Result> = {
 		load: ({ id }) => rows.get(id),
 		create: ({ row }) => {
 			if (rows.has(row.id)) return undefined;
@@ -28,7 +28,7 @@ export function effectStorage<Tx, Snapshot, Result>(
 			try {
 				await transaction(
 					async (tx) => {
-						await apply?.({ tx });
+						await apply?.({ input: { tx: tx, value: undefined } });
 					},
 					() => {
 						if (rows.get(id) !== previous) throw stale;
@@ -48,12 +48,12 @@ export function effectStorage<Tx, Snapshot, Result>(
 export function effectExecutor<Snapshot, Result, Tx>(
 	definition: Parameters<typeof defineDurableEffect<Snapshot, Result, Tx>>[0] & {
 		handoff?: (context: {
-			tx: Tx;
+			input: { tx: Tx; value: unknown };
 			operation: EffectOperation<Snapshot>;
 			outcome: EffectOutcome<Result>;
 		}) => void | Promise<void>;
 	},
-): DurableEffect<Tx, Snapshot, Result> {
+): DurableEffect<{ tx: Tx; value?: unknown }, Snapshot, Result> {
 	const { handoff, ...configuration } = definition;
 	const effect = defineDurableEffect(configuration);
 	const protocol = effect[effectProtocol];
@@ -66,8 +66,12 @@ export function effectExecutor<Snapshot, Result, Tx>(
 				protocol.run(
 					id,
 					handoff
-						? async ({ tx, operation, outcome }) => {
-								await handoff({ tx, operation, outcome });
+						? async ({ input: { tx }, operation, outcome }) => {
+								await handoff({
+									input: { tx: tx, value: undefined },
+									operation,
+									outcome,
+								});
 							}
 						: undefined,
 				),

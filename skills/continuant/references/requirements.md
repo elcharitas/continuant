@@ -1,6 +1,6 @@
 # Requirements through code
 
-Turn the business requirement into a callback at the boundary it describes. Keep the requirement in the machine so every execution follows it.
+Read [adoption and guarantee ownership](adoption.md) when replacing an existing implementation. Turn the business requirement into a callback at the boundary it describes. Keep the requirement in the machine so every execution follows it.
 
 | Requirement | Express it with |
 | --- | --- |
@@ -19,14 +19,14 @@ Authorization and guards can be asynchronous. Throw to reject an operation; retu
 
 ## Observe persisted facts
 
-Configure `observe` when using machine invariants or event `ensures`. Read the facts that establish the requirement from the supplied storage context. Return stable values; an object later mutated by a writer cannot represent the original `before` observation.
+Configure `observe` when using machine invariants or event `ensures`. Read the application state that establishes the requirement through your callbacks. Return stable values; an object later mutated by a writer cannot represent the original `before` observation.
 
 Invariants run before guards and after all writes. Event `ensures` runs after the writer, effect preparation, audit, and final invariants. Both require synchronous literal `true`; promises and other truthy values fail. Query `ensures` has the same predicate rule but does not require a machine observer.
 
 For an approval that must preserve an amount, these are the relevant callbacks inside a machine definition:
 
 ```ts
-observe: ({ tx, id }) => ({ amount: tx.rows.get(id)?.amount }),
+observe: ({ id }) => ({ amount: rows.get(id)?.amount }),
 invariants: {
   positiveAmount: ({ amount }) => typeof amount === "number" && amount > 0,
 },
@@ -41,9 +41,9 @@ events: {
 },
 ```
 
-`tx.rows` here is an application-owned Map, not a required transaction shape. The callbacks are an excerpt; supply the machine's identity, states, and writers as in the machine reference.
+`rows` here is an application-owned Map closed over by the callbacks. The callbacks are an excerpt; supply the machine's identity, states, and writers as in the machine reference.
 
-Prefer checks about business results or persisted relationships. Continuant already checks the writer's identity and destination.
+Read stored results rather than flags computed from the requested action. An `eligible` flag followed by an assertion of that flag does not verify a persisted business outcome. Prefer checks about business results or persisted relationships. Continuant already checks the writer's identity and destination.
 
 ## Check related writes
 

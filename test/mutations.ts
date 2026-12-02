@@ -5,6 +5,19 @@ import { dirname, join, resolve } from "node:path";
 type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
+		name: "ignore command input projection",
+		file: "machine.ts",
+		before: "rule.idempotency.input ? await rule.idempotency.input(input) : input",
+		after: "input",
+	},
+	{
+		name: "lose parsed lock input",
+		file: "machine.ts",
+		before: "lock({ input, id: command.id })",
+		after: "lock({ input: undefined as Input, id: command.id })",
+	},
+
+	{
 		name: "skip shared authorization",
 		file: "machine.ts",
 		before: "if (authorize) await authorize(context);",
@@ -170,7 +183,7 @@ const mutations: Mutation[] = [
 	{
 		name: "skip audit persistence",
 		file: "machine.ts",
-		before: "await audit({ tx, entry });",
+		before: "await audit({ input, entry });",
 		after: "void entry;",
 	},
 	{
@@ -302,7 +315,7 @@ const mutations: Mutation[] = [
 	{
 		name: "skip the configured destination command",
 		file: "machine.ts",
-		before: "await result.machine.send({ tx, ...command } as never);",
+		before: "await result.machine.send(command as never);",
 		after: "void command;",
 	},
 	{
@@ -326,8 +339,8 @@ const mutations: Mutation[] = [
 	{
 		name: "skip transactional effect validation",
 		file: "effects.ts",
-		before: "const snapshot = await parse(input.snapshot);",
-		after: "const snapshot = input.snapshot as unknown as Snapshot;",
+		before: "const snapshot = await parse(operationInput.snapshot);",
+		after: "const snapshot = operationInput.snapshot as unknown as Snapshot;",
 	},
 	{
 		name: "do not await direct validation",

@@ -5,6 +5,7 @@ import { defineDurableEffect as defineProvider } from "../src/effects.js";
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Transaction } from "./database.js";
 import { effectExecutor as defineDurableEffect, effectStorage } from "./effect-storage.js";
+import { fixtureInput } from "./input-fixture.js";
 
 type Snapshot = { amount: number; currency?: string };
 type Result = { receipt: string };
@@ -40,7 +41,6 @@ function setup(name = "payment.confirm", id = "attempt") {
 	>[0] = {
 		name,
 		...store.storage,
-		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		clock: () => now,
@@ -59,10 +59,11 @@ function setup(name = "payment.confirm", id = "attempt") {
 				? ({ status: "succeeded", value: provider } as const)
 				: ({ status: "absent" } as const);
 		},
-		handoff: ({ tx, operation: current, outcome }) => {
+		handoff: ({ input: { tx }, operation: current, outcome }) => {
 			if (outcome.status === "succeeded") tx.credit(current.snapshot.amount);
 			if (failCompletion) throw new Error("Completion failed");
 		},
+		input: (value) => value,
 	};
 	const effect = defineDurableEffect(definition);
 	return {
@@ -76,7 +77,11 @@ function setup(name = "payment.confirm", id = "attempt") {
 		invoked,
 		store,
 		prepare: (snapshot: Snapshot = { amount: 60 }) =>
-			effect[effectProtocol].prepare({ tx: { credit: () => {} }, id, snapshot }),
+			effect[effectProtocol].prepare({
+				input: { tx: { credit: () => {} }, value: undefined },
+				id,
+				snapshot,
+			}),
 		get operation() {
 			return store.rows.get(id);
 		},
@@ -246,7 +251,10 @@ test("effect preparation ignores caller fingerprint overrides", async () => {
 		snapshot: { amount: 60 },
 		fingerprint: "caller-value",
 	};
-	await state.effect[effectProtocol].prepare({ tx: { credit: () => {} }, ...input });
+	await state.effect[effectProtocol].prepare({
+		...input,
+		input: { tx: { credit: () => {} }, value: input.input },
+	});
 	expect(state.operation?.fingerprint).not.toBe(input.fingerprint);
 });
 
@@ -302,16 +310,18 @@ for (const mode of [
 			save: async (context) => {
 				if (context.row.state !== "settled") return state.store.storage.save(context);
 				const tx = { credit: () => {} };
-				if (mode === "not-awaited") void context.apply?.({ tx });
+				if (mode === "not-awaited")
+					void context.apply?.({ input: { tx: tx, value: undefined } });
 				if (mode === "twice") {
-					await context.apply?.({ tx });
-					await context.apply?.({ tx }).catch(() => {});
+					await context.apply?.({ input: { tx: tx, value: undefined } });
+					await context.apply?.({ input: { tx: tx, value: undefined } }).catch(() => {});
 				}
 				if (mode === "rejected-write") {
-					await context.apply?.({ tx });
+					await context.apply?.({ input: { tx: tx, value: undefined } });
 					return undefined;
 				}
-				if (mode === "swallowed-error") await context.apply?.({ tx }).catch(() => {});
+				if (mode === "swallowed-error")
+					await context.apply?.({ input: { tx: tx, value: undefined } }).catch(() => {});
 				return context.row;
 			},
 		});
@@ -417,7 +427,13 @@ for (const phase of ["lock", "guard", "save", "query"] as const) {
 			key: "id",
 			state: "status",
 			states: ["pending", "done"],
-			lock: async ({ tx: _tx, id }: { tx: object; id: string }) => {
+			lock: async ({
+				input: { tx: _tx },
+				id,
+			}: {
+				input: { tx: object; value: unknown };
+				id: string;
+			}) => {
 				if (phase === "lock") await reject();
 				return { id, status: "pending" };
 			},
@@ -432,12 +448,22 @@ for (const phase of ["lock", "guard", "save", "query"] as const) {
 					to: "done",
 				},
 			},
-			queries: { inspect: { read: reject } },
+			queries: { inspect: { input: fixtureInput(undefined), read: reject } },
+			input: fixtureInput(undefined),
 		});
 		const execution =
 			phase === "query"
-				? machine.query({ tx: {}, query: "inspect", actor: { id: "test" } })
-				: machine.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
+				? machine.query({
+						input: { tx: {}, value: undefined },
+						query: "inspect",
+						actor: { id: "test" },
+					})
+				: machine.send({
+						input: { tx: {}, value: undefined },
+						id: "one",
+						event: "finish",
+						actor: { id: "test" },
+					});
 		await expect(execution).rejects.toMatchObject({ code: "LIFECYCLE" });
 		expect(reads).toBe(0);
 		expect(state.provider).toBeUndefined();
@@ -457,11 +483,18 @@ test("a suspended machine does not block unrelated effect execution", async () =
 		release = resolve;
 	});
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "suspended",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
+		lock: ({
+			input: { tx: _tx },
+			id,
+		}: {
+			input: { tx: object; value: unknown };
+			id: string;
+		}) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		events: {
 			finish: {
@@ -474,7 +507,12 @@ test("a suspended machine does not block unrelated effect execution", async () =
 			},
 		},
 	});
-	const transition = machine.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
+	const transition = machine.send({
+		input: { tx: {}, value: undefined },
+		id: "one",
+		event: "finish",
+		actor: { id: "test" },
+	});
 	await started;
 	try {
 		expect((await state.effect[effectProtocol].run("attempt")).status).toBe("settled");
@@ -502,8 +540,9 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 		return stored ? (JSON.parse(stored.record) as Row) : undefined;
 	};
 	const store: EffectStorage<Transaction, { orderId: string }, string> = {
-		load: ({ tx, id }) => (tx ? read(tx, id) : data.transaction((tx) => read(tx, id))),
-		create: ({ tx, row }) => {
+		load: ({ input: fixtureInput, id }) =>
+			fixtureInput?.tx ? read(fixtureInput.tx, id) : data.transaction((tx) => read(tx, id)),
+		create: ({ input: { tx }, row }) => {
 			const inserted = tx.connection
 				.query<{ id: string }, [string, number, string]>(
 					"INSERT INTO effects VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
@@ -519,7 +558,7 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 					)
 					.get(row.version, JSON.stringify(row), id, version);
 				if (!saved) return undefined;
-				await apply?.({ tx });
+				await apply?.({ input: { tx: tx, value: undefined } });
 				return row;
 			}),
 	};
@@ -527,7 +566,6 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 	const effect = defineProvider({
 		name: "payment",
 		...store,
-		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		clock: () => now,
@@ -536,15 +574,24 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 			return { status: "succeeded", value: "receipt" };
 		},
 		reconcile: () => ({ status: "succeeded", value: "receipt" }),
+		input: (value) => value,
 	});
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "order",
 		key: "id",
 		state: "status",
 		states: ["pending", "requested", "paid"],
 		lock: data.lock,
-		save: async ({ tx, id, row, from, to, patch, event }) => {
-			const saved = await data.save({ tx, id, row, from, to, patch });
+		save: async ({ input: { tx }, id, row, from, to, patch, event }) => {
+			const saved = await data.save({
+				input: { tx: tx, value: undefined },
+				id,
+				row,
+				from,
+				to,
+				patch,
+			});
 			if (event === "paid" && failHandoff) throw new Error("Handoff failed");
 			return saved;
 		},
@@ -561,10 +608,11 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 						effect,
 						input: ({ id }) => ({ id: "payment", snapshot: { orderId: id } }),
 						onResult: {
-							command: ({ operation }) => ({
+							command: ({ input: settlementInput, operation }) => ({
+								input: settlementInput,
 								id: operation.snapshot.orderId,
 								event: "paid",
-								actor: { id: "payment" },
+								actor: { input: settlementInput, id: "payment" },
 							}),
 						},
 					},
@@ -578,7 +626,12 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 	});
 	await expect(
 		data.transaction(async (tx) => {
-			await machine.send({ tx: tx, id: "request", event: "request", actor: { id: "test" } });
+			await machine.send({
+				input: { tx: tx, value: undefined },
+				id: "request",
+				event: "request",
+				actor: { id: "test" },
+			});
 			throw new Error("Original rollback");
 		}),
 	).rejects.toThrow("Original rollback");
@@ -589,7 +642,12 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 	});
 	expect(calls).toBe(0);
 	await data.transaction((tx) =>
-		machine.send({ tx: tx, id: "request", event: "request", actor: { id: "test" } }),
+		machine.send({
+			input: { tx: tx, value: undefined },
+			id: "request",
+			event: "request",
+			actor: { id: "test" },
+		}),
 	);
 	await expect(dispatchPayment()).rejects.toThrow("Handoff failed");
 	expect(data.get("request")?.status).toBe("requested");
@@ -634,6 +692,7 @@ test("nested asynchronous work retains its active parent machine lifecycle", asy
 		name: "inner",
 		queries: {
 			inspect: {
+				input: fixtureInput(undefined),
 				read: () => {
 					detached = waiting.then(() => state.effect[effectProtocol].run("attempt"));
 					void detached.catch(() => {});
@@ -643,25 +702,41 @@ test("nested asynchronous work retains its active parent machine lifecycle", asy
 		},
 	});
 	const outer = defineMachine({
+		input: fixtureInput(undefined),
 		name: "outer",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
+		lock: ({
+			input: { tx: _tx },
+			id,
+		}: {
+			input: { tx: object; value: unknown };
+			id: string;
+		}) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		events: {
 			finish: {
 				from: ["pending"],
 				to: "done",
 				guard: async () => {
-					await inner.query({ tx: {}, query: "inspect", actor: { id: "test" } });
+					await inner.query({
+						input: { tx: {}, value: undefined },
+						query: "inspect",
+						actor: { id: "test" },
+					});
 					release();
 					await expect(detached).rejects.toMatchObject({ code: "LIFECYCLE" });
 				},
 			},
 		},
 	});
-	await outer.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
+	await outer.send({
+		input: { tx: {}, value: undefined },
+		id: "one",
+		event: "finish",
+		actor: { id: "test" },
+	});
 	expect(state.provider).toBeUndefined();
 	expect((await state.effect[effectProtocol].run("attempt")).status).toBe("settled");
 });
@@ -732,16 +807,16 @@ test("dispatch rejects a different stored route before provider execution", asyn
 	const provider = defineProvider({
 		name: "routed",
 		...state.store.storage,
-		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		handle: () => {
 			throw new Error("Provider must not run");
 		},
 		reconcile: () => ({ status: "absent" }),
+		input: (value) => value,
 	});
 	await provider[effectProtocol].prepare({
-		tx: { credit: () => {} },
+		input: { tx: { credit: () => {} }, value: undefined },
 		id: "routed",
 		snapshot: { amount: 60 },
 		existingOnly: false,

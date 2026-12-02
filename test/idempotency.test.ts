@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fingerprint } from "../src/fingerprint.js";
 import { defineMachine, type IdempotencyContext } from "../src/index.js";
 import { createDatabase, type Row, type Transaction } from "./database.js";
+import { fixtureInput } from "./input-fixture.js";
 
 const actor = { id: "reviewer" };
 function setup(creation = false, handler = true, source: "pending" | "approved" = "pending") {
@@ -14,17 +15,15 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 	let identifiedMetadata: IdempotencyContext | undefined;
 	const policy = {
 		identify: async ({
-			tx,
+			input: { tx, value: input },
 			id,
 			key,
 			fingerprint: value,
-			input,
 		}: {
-			tx: Transaction;
+			input: { tx: Transaction; value: { count: number } };
 			id: string;
 			key: string;
 			fingerprint: string;
-			input: { count: number };
 		}) => {
 			calls.push("identify");
 			expect(input.count).toBeGreaterThanOrEqual(0);
@@ -82,6 +81,7 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 					},
 				}
 			: {}),
+		input: (input) => input.value,
 	};
 	function record(
 		tx: Transaction,
@@ -98,30 +98,36 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 		]);
 	}
 	const machine = defineMachine({
+		input: fixtureInput((value: { count: number }) => {
+			calls.push("parse");
+			if (value.count < 0) throw new Error("Invalid count");
+			return value;
+		}),
 		name: "idempotency",
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		input: (value: { count: number }) => {
-			calls.push("parse");
-			if (value.count < 0) throw new Error("Invalid count");
-			return value;
-		},
 		scope: () => {
 			calls.push("scope");
 		},
-		lock: ({ tx, id }: { tx: Transaction; id: string }) => {
+		lock: ({
+			input: { tx },
+			id,
+		}: {
+			input: { tx: Transaction; value: unknown };
+			id: string;
+		}) => {
 			calls.push("lock");
 			tx.connection.exec(
 				"CREATE TABLE IF NOT EXISTS attempts (id TEXT, key TEXT, fingerprint TEXT, attempt INTEGER, completed INTEGER, count INTEGER, PRIMARY KEY (id, key))",
 			);
-			return data.lock({ tx, id });
+			return data.lock({ input: { tx: tx, value: undefined }, id });
 		},
 		authorize: () => {
 			calls.push("authorize");
 			if (deny) throw new Error("Denied");
 		},
-		create: ({ tx, id, to, input, idempotency }) => {
+		create: ({ input: { tx, value: input }, id, to, idempotency }) => {
 			calls.push("create");
 			tx.connection.run("INSERT INTO requests VALUES (?, ?, ?, ?)", [
 				id,
@@ -131,11 +137,18 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 			]);
 			record(tx, id, input.count, idempotency);
 			calls.push("related");
-			return data.lock({ tx, id });
+			return data.lock({ input: { tx: tx, value: undefined }, id });
 		},
-		save: ({ tx, id, row, from, to, patch, idempotency }) => {
+		save: ({ input: { tx }, id, row, from, to, patch, idempotency }) => {
 			calls.push("save");
-			const result = data.save({ tx, id, row, from, to, patch });
+			const result = data.save({
+				input: { tx: tx, value: undefined },
+				id,
+				row,
+				from,
+				to,
+				patch,
+			});
 			if (result) {
 				record(tx, id, result.count, idempotency);
 				calls.push("related");
@@ -146,7 +159,7 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 			calls.push("observe");
 			return { valid: !fail };
 		},
-		audit: (_context: { tx: Transaction; entry: string }) => {
+		audit: (_context: { input: { tx: Transaction; value: unknown }; entry: string }) => {
 			calls.push("audit");
 		},
 		events: {
@@ -159,7 +172,7 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 				guard: () => {
 					calls.push("guard");
 				},
-				patch: ({ input }) => {
+				patch: ({ input: { value: input } }) => {
 					calls.push("patch");
 					return { count: input.count, reviewedBy: actor.id };
 				},
@@ -186,7 +199,10 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 		policy,
 		machine,
 		command,
-		send: () => data.transaction((tx) => machine.send({ tx: tx, ...command })),
+		send: () =>
+			data.transaction((tx) =>
+				machine.send({ ...command, input: { tx: tx, value: command.input } }),
+			),
 		deny: () => {
 			deny = true;
 		},
@@ -254,7 +270,9 @@ test("reused keys reject changed input or actor before handling", async () => {
 	]) {
 		state.calls.length = 0;
 		await expect(
-			state.data.transaction((tx) => state.machine.send({ tx: tx, ...command })),
+			state.data.transaction((tx) =>
+				state.machine.send({ ...command, input: { tx: tx, value: command.input } }),
+			),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(state.calls).not.toContain("save");
 		expect(state.calls).not.toContain("handle");
@@ -300,7 +318,11 @@ test("a new key still follows source-state rules", async () => {
 	await state.send();
 	await expect(
 		state.data.transaction((tx) =>
-			state.machine.send({ tx: tx, ...state.command, idempotencyKey: "command-2" }),
+			state.machine.send({
+				...state.command,
+				idempotencyKey: "command-2",
+				input: { tx: tx, value: state.command.input },
+			}),
 		),
 	).rejects.toMatchObject({ code: "STATE" });
 });
@@ -313,7 +335,11 @@ test("self-transition commands are distinguished by key", async () => {
 	await state.send();
 	await state.send();
 	await state.data.transaction((tx) =>
-		state.machine.send({ tx: tx, ...state.command, idempotencyKey: "command-2" }),
+		state.machine.send({
+			...state.command,
+			idempotencyKey: "command-2",
+			input: { tx: tx, value: state.command.input },
+		}),
 	);
 	expect(state.calls.filter((call) => call === "save")).toHaveLength(2);
 });
@@ -374,7 +400,9 @@ test("unsupported fingerprint values fail before database callbacks", async () =
 	const state = setup();
 	const input = { count: 5, extra: () => {} };
 	await expect(
-		state.data.transaction((tx) => state.machine.send({ tx: tx, ...state.command, input })),
+		state.data.transaction((tx) =>
+			state.machine.send({ ...state.command, input: { tx: tx, value: input } }),
+		),
 	).rejects.toMatchObject({ code: "INPUT" });
 	expect(state.calls).toEqual(["parse"]);
 });
@@ -388,6 +416,7 @@ function boundary() {
 	let handlerFailure: Error | undefined;
 	let calls = 0;
 	const policy = {
+		input: (input) => input.value,
 		identify: ({ key, fingerprint }: { key: string; fingerprint: string }) => {
 			if (failure) throw failure;
 			return (
@@ -407,11 +436,18 @@ function boundary() {
 	};
 	let identity: { key: string; fingerprint: string } | undefined;
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "boundary",
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		lock: ({ tx: _tx, id }: { tx: object; id: string }): Value => ({ id, status: "pending" }),
+		lock: ({
+			input: { tx: _tx },
+			id,
+		}: {
+			input: { tx: object; value: unknown };
+			id: string;
+		}): Value => ({ id, status: "pending" }),
 		save: ({ row, to, idempotency }) => {
 			calls++;
 			identity = idempotency;
@@ -427,7 +463,7 @@ function boundary() {
 		machine,
 		command,
 		policy,
-		send: () => machine.send({ tx: {}, ...command }),
+		send: () => machine.send({ ...command, input: { tx: {}, value: command.input } }),
 		setIdentified: (value: unknown) => {
 			identified = value;
 			hasIdentified = true;
@@ -522,14 +558,22 @@ test("keys are checked before parsing or locking", async () => {
 		const state = setup();
 		await expect(
 			state.data.transaction((tx) =>
-				state.machine.send({ tx: tx, ...state.command, idempotencyKey: key } as never),
+				state.machine.send({
+					...state.command,
+					idempotencyKey: key,
+					input: { tx: tx, value: undefined },
+				} as never),
 			),
 		).rejects.toMatchObject({ code: "INPUT" });
 		expect(state.calls).toEqual([]);
 	}
 	const state = boundary();
 	await expect(
-		state.machine.send({ tx: {}, ...state.command, event: "ordinary" } as never),
+		state.machine.send({
+			...state.command,
+			event: "ordinary",
+			input: { tx: {}, value: undefined },
+		} as never),
 	).rejects.toMatchObject({ code: "INPUT" });
 	expect(state.calls).toBe(0);
 });
@@ -551,6 +595,7 @@ test("non-enumerable protected patches reject before either writer", async () =>
 			let writes = 0;
 			const patch = Object.defineProperty({ count: 1 }, key, { value: "other" });
 			const machine = defineMachine({
+				input: fixtureInput(undefined),
 				name: "protected",
 				key: "id",
 				state: "status",
@@ -575,7 +620,7 @@ test("non-enumerable protected patches reject before either writer", async () =>
 			await expect(
 				data.transaction((tx) =>
 					machine.send({
-						tx: tx,
+						input: { tx: tx, value: undefined },
 						id: creation ? "new" : "request",
 						event: "approve",
 						actor,
@@ -598,6 +643,7 @@ test("protected accessors reject without invoking their getter", async () => {
 	});
 	let writes = 0;
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "accessor",
 		key: "id",
 		state: "status",
@@ -610,7 +656,14 @@ test("protected accessors reject without invoking their getter", async () => {
 		events: { approve: { from: ["pending"], to: "approved", patch: () => patch } },
 	});
 	await expect(
-		data.transaction((tx) => machine.send({ tx: tx, id: "request", event: "approve", actor })),
+		data.transaction((tx) =>
+			machine.send({
+				input: { tx: tx, value: undefined },
+				id: "request",
+				event: "approve",
+				actor,
+			}),
+		),
 	).rejects.toMatchObject({ code: "PATCH" });
 	expect(writes).toBe(0);
 	expect(getterCalls).toBe(0);
@@ -623,15 +676,16 @@ test("existing null states reject before authorization or identification", async
 		let handling = 0;
 		let writes = 0;
 		const machine = defineMachine({
+			input: fixtureInput(undefined),
 			name: "nullable-state",
 			key: "id",
 			state: "status",
 			states: ["pending", "approved"],
 			lock: ({
-				tx: _tx,
+				input: { tx: _tx },
 				id,
 			}: {
-				tx: object;
+				input: { tx: object; value: unknown };
 				id: string;
 			}): { id: string; status: string | null } => ({
 				id,
@@ -653,6 +707,7 @@ test("existing null states reject before authorization or identification", async
 					from: creation ? [null] : ["pending"],
 					to: "approved",
 					idempotency: {
+						input: (input) => input.value,
 						identify: ({ id, key, fingerprint }) => {
 							identification++;
 							return {
@@ -672,7 +727,7 @@ test("existing null states reject before authorization or identification", async
 		});
 		await expect(
 			machine.send({
-				tx: {},
+				input: { tx: {}, value: undefined },
 				id: "existing",
 				event: "approve",
 				actor,

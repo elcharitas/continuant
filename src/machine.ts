@@ -175,14 +175,10 @@ export type IdentifiedExecution<Row> = IdempotencyIdentity &
 	}>;
 /**
  * Validated command identity supplied after authorization.
- * Use tx to coordinate attempts and load prior results atomically.
+ * Use input to coordinate attempts and load prior results atomically.
  */
-export type IdentifyContext<Input, Tx, Id> = IdempotencyIdentity &
+export type IdentifyContext<Input, Id> = IdempotencyIdentity &
 	Readonly<{
-		/**
-		 * Caller-owned context for atomically identifying command attempts.
-		 */
-		tx: Tx;
 		/**
 		 * Entity identity requested by the command.
 		 */
@@ -209,22 +205,22 @@ export type IdentifyContext<Input, Tx, Id> = IdempotencyIdentity &
  * A completed command conflicts unless handle returns a valid row.
  * Handled retries skip guards, writers, audit, and transition checks.
  */
-export type Idempotency<Row, Input, Tx, Id> = {
+export type Idempotency<Row, Input, Id> = {
+	/** Select stable business values when input also carries resources. */
+	readonly input?: (input: Input) => Awaitable<unknown>;
 	/**
 	 * Coordinate this command and return its recorded identity and attempt.
 	 * Failure stops execution before guards and writes.
 	 * @param context Generated command identity and caller-owned coordination data.
 	 */
-	readonly identify: (
-		context: IdentifyContext<Input, Tx, Id>,
-	) => Awaitable<IdentifiedExecution<Row>>;
+	readonly identify: (context: IdentifyContext<Input, Id>) => Awaitable<IdentifiedExecution<Row>>;
 	/**
 	 * Reuse a completed result or throw an application error.
 	 * The returned row must match the requested identity and destination.
 	 * @param context Prior execution, identity, and current attempt.
 	 */
 	readonly handle?: (
-		context: IdentifyContext<Input, Tx, Id> & {
+		context: IdentifyContext<Input, Id> & {
 			/**
 			 * Positive safe integer attempt coordinated by identify.
 			 */
@@ -243,17 +239,16 @@ export type Idempotency<Row, Input, Tx, Id> = {
 
 /**
  * Full transition context for an existing-row conditional update.
- * Persist patch and related business writes through the supplied tx.
+ * Persist patch and related business writes through application-owned persistence.
  * Return undefined on conflict; otherwise return the destination row.
  */
 export type SaveContext<
 	Row,
-	Tx,
 	Id,
 	State extends string,
 	Input = unknown,
 	Event extends string = string,
-> = Context<Row, Input, Tx, Id, State> & {
+> = Context<Row, Input, Id, State> & {
 	/**
 	 * Name of the event requested by the command.
 	 */
@@ -265,7 +260,7 @@ export type SaveContext<
 };
 
 /**
- * Saved transition facts and requested effect names, without tx.
+ * Saved transition facts and requested effect names.
  * Machine success does not establish commit of the caller's transaction.
  */
 export type TransitionSuccessContext<
@@ -274,7 +269,7 @@ export type TransitionSuccessContext<
 	Id,
 	State extends string,
 	Effects extends string = string,
-> = Omit<Context<Row, Input, never, Id, State, State | null>, "tx"> & {
+> = Context<Row, Input, Id, State, State | null> & {
 	readonly effects: readonly Effects[];
 };
 
@@ -295,21 +290,10 @@ type DispatchRequirement<
 
 /**
  * Borrowed transition data. Treat referenced values as immutable.
- * tx is an application storage context with no imposed shape.
+ * Input has no imposed shape or storage requirement.
  * Before creation, row is undefined and from is null.
  */
-export interface Context<
-	Row,
-	Input,
-	Tx,
-	Id,
-	State extends string,
-	From extends State | null = State,
-> {
-	/**
-	 * Caller-owned transaction or storage context, borrowed unchanged.
-	 */
-	readonly tx: Tx;
+export interface Context<Row, Input, Id, State extends string, From extends State | null = State> {
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -349,27 +333,25 @@ export interface Context<
 }
 
 // Correlate an absent row with its null source for narrowing.
-type PhaseContext<Row, Input, Tx, Id, State extends string, From extends State | null> = [
+type PhaseContext<Row, Input, Id, State extends string, From extends State | null> = [
 	From,
 ] extends [null]
-	? Context<undefined, Input, Tx, Id, State, null>
+	? Context<undefined, Input, Id, State, null>
 	: null extends From
 		?
-				| Context<undefined, Input, Tx, Id, State, null>
-				| Context<Row, Input, Tx, Id, State, Exclude<From, null>>
-		: Context<Row, Input, Tx, Id, State, From>;
+				| Context<undefined, Input, Id, State, null>
+				| Context<Row, Input, Id, State, Exclude<From, null>>
+		: Context<Row, Input, Id, State, From>;
 
 /**
- * Application-defined audit entry persisted through the same tx.
+ * Application-defined audit entry persisted through application-owned persistence.
  */
-export type AuditContext<Tx, Entry> = {
+export type AuditContext<Input, Entry> = {
 	/**
-	 * Caller-owned transaction or storage context, borrowed unchanged.
+	 * Parsed input shared with the transition callbacks.
 	 */
-	readonly tx: Tx;
-	/**
-	 * Application-defined payload returned by the command audit builder.
-	 */
+	readonly input: Input;
+	/** Application-defined payload returned by the audit builder. */
 	readonly entry: Entry;
 };
 
@@ -377,11 +359,7 @@ export type AuditContext<Tx, Entry> = {
  * Inputs for reading persisted facts before and after all writes.
  * Return stable observations so later writes cannot alter before.
  */
-export type ObservationContext<Input, Tx, Id> = {
-	/**
-	 * Caller-owned transaction or storage context, borrowed unchanged.
-	 */
-	readonly tx: Tx;
+export type ObservationContext<Input, Id> = {
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -408,10 +386,9 @@ export type ObservationContext<Input, Tx, Id> = {
  * Full context for inserting a missing entity and related writes.
  * Return undefined on conflict or the new destination row on success.
  */
-export type CreateContext<Row, Input, Tx, Id, State extends string> = Context<
+export type CreateContext<Row, Input, Id, State extends string> = Context<
 	undefined,
 	Input,
-	Tx,
 	Id,
 	State,
 	null
@@ -432,18 +409,17 @@ export type Invariant<Observation> = (observation: Readonly<NoInfer<Observation>
 
 /**
  * Postcondition facts after business, effect, and audit writes.
- * before and after come from observe; tx is deliberately omitted.
+ * before and after come from observe.
  * Predicates must return literal true synchronously.
  */
 export type EnsuresContext<
 	Row,
 	Input,
-	Tx,
 	Id,
 	State extends string,
 	Observation,
 	From extends State | null = State,
-> = Omit<Context<Row, Input, Tx, Id, State, From>, "row" | "tx"> & {
+> = Omit<Context<Row, Input, Id, State, From>, "row"> & {
 	/**
 	 * Saved destination row validated against command identity and state.
 	 */
@@ -460,13 +436,12 @@ export type EnsuresContext<
 
 /**
  * One event transition and its optional execution requirements.
- * Effects use the saved destination row and prepare within tx.
+ * Effects use the saved destination row and prepare with the same input.
  * Named ensures require observe in the machine definition.
  */
 export type Rule<
 	Row,
 	Input,
-	Tx,
 	Id,
 	State extends string,
 	Protected extends keyof Row = never,
@@ -489,34 +464,31 @@ export type Rule<
 	readonly idempotency?: Idempotency<
 		Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> },
 		Input,
-		Tx,
 		Id
 	>;
 	/**
 	 * Event authorization after shared authorization; throw to deny.
 	 * @param context Parsed input, actor, and current execution context.
 	 */
-	readonly authorize?: (
-		context: PhaseContext<Row, Input, Tx, Id, State, From>,
-	) => Awaitable<void>;
+	readonly authorize?: (context: PhaseContext<Row, Input, Id, State, From>) => Awaitable<void>;
 	/**
 	 * Event precondition after shared guards; throw to stop execution.
 	 * @param context Authorized transition context before business writes.
 	 */
-	readonly guard?: (context: PhaseContext<Row, Input, Tx, Id, State, From>) => Awaitable<void>;
+	readonly guard?: (context: PhaseContext<Row, Input, Id, State, From>) => Awaitable<void>;
 	/**
 	 * Build business-field updates before the writer runs.
 	 * @param context Authorized source row and parsed command input.
 	 */
 	readonly patch?: (
-		context: PhaseContext<Row, Input, Tx, Id, State, From>,
+		context: PhaseContext<Row, Input, Id, State, From>,
 	) => Awaitable<Patch<Row, Protected>>;
 	/**
 	 * Build durable work from the saved row before audit and final checks.
 	 * Requires the machine onTransitionSuccess hook in TypeScript.
 	 */
 	readonly effects?: readonly EffectBinding<
-		Omit<Context<Row, Input, Tx, Id, State, From>, "row" | "to"> & {
+		Omit<Context<Row, Input, Id, State, From>, "row" | "to"> & {
 			/**
 			 * Saved destination row validated against command identity and state.
 			 */
@@ -526,7 +498,7 @@ export type Rule<
 			 */
 			readonly to: To;
 		},
-		Tx
+		Input
 	>[];
 	/**
 	 * Named synchronous postconditions over before and after observations.
@@ -539,7 +511,6 @@ export type Rule<
 				context: EnsuresContext<
 					Omit<Row, StateKey> & { [K in StateKey]: To },
 					Input,
-					Tx,
 					Id,
 					State,
 					Observation,
@@ -560,15 +531,7 @@ export type Rule<
  * Idempotent events require a nonempty idempotencyKey.
  * auditEntry requires a machine audit hook; its output is application-defined.
  */
-export type Command<
-	Event extends string,
-	Input,
-	Id,
-	AuditEntryContext = never,
-	Entry = never,
-	Tx = unknown,
-> = {
-	readonly tx: Tx;
+export type Command<Event extends string, Input, Id, AuditEntryContext = never, Entry = never> = {
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -610,11 +573,7 @@ export type Command<
 /**
  * Parsed query input and actor used to authorize a read.
  */
-export type QueryAuthorizationContext<Tx, Input> = {
-	/**
-	 * Caller-owned transaction or storage context, borrowed unchanged.
-	 */
-	readonly tx: Tx;
+export type QueryAuthorizationContext<Input> = {
 	/**
 	 * Parsed input supplied after validation succeeds.
 	 */
@@ -632,10 +591,10 @@ export type QueryAuthorizationContext<Tx, Input> = {
 /**
  * Read context containing the awaited authorization result as access.
  */
-export type QueryContext<Tx, Input = undefined, Access = undefined> = QueryAuthorizationContext<
-	Tx,
-	Input
-> & {
+export type QueryContext<
+	Input = undefined,
+	Access = undefined,
+> = QueryAuthorizationContext<Input> & {
 	/**
 	 * Awaited authorization result, or undefined without an authorizer.
 	 */
@@ -644,7 +603,7 @@ export type QueryContext<Tx, Input = undefined, Access = undefined> = QueryAutho
 
 /**
  * Query result and authorization facts for synchronous postconditions.
- * Checks do not receive tx and must return literal true.
+ * Checks must return literal true.
  */
 export type QueryEnsuresContext<Input, Access, Result> = {
 	/**
@@ -672,8 +631,7 @@ export type QueryEnsuresContext<Input, Access, Result> = {
 /**
  * Named read request with actor and schema input, when required.
  */
-export type QueryCommand<Name extends string, Input = undefined, Tx = unknown> = {
-	readonly tx: Tx;
+export type QueryCommand<Name extends string, Input = undefined> = {
 	/**
 	 * Name of the query to authorize, read, and check.
 	 */
@@ -706,16 +664,6 @@ type QueryAccess<F> = QueryFunction extends F
 			? undefined
 			: Awaited<ReturnType<F>>
 		: undefined;
-type AuthorizerTx<F> = F extends (context: infer C) => unknown
-	? C extends { readonly tx: infer Tx }
-		? Tx
-		: unknown
-	: unknown;
-type QueryTx<Fallback, Authorizer, Reader> = unknown extends Fallback
-	? unknown extends AuthorizerTx<Authorizer>
-		? Reader
-		: AuthorizerTx<Authorizer>
-	: Fallback;
 type QuerySlots = {
 	/**
 	 * Parsed input supplied after validation succeeds.
@@ -729,7 +677,6 @@ type QuerySlots = {
 
 // Producer maps keep each query's inferred values independent.
 type QueryDefinitions<
-	Tx,
 	Schemas extends Record<string, unknown>,
 	Authorizers extends Record<string, unknown>,
 	Readers extends Record<string, unknown>,
@@ -739,30 +686,22 @@ type QueryDefinitions<
 		/**
 		 * Authorize the query and return access data for read.
 		 * Throws stop the read; asynchronous authorization is awaited.
-		 * @param context Parsed query input, actor, and storage context.
+		 * @param context Parsed query input and actor.
 		 */
 		readonly authorize?: Authorizers[K] &
 			((
-				context: QueryAuthorizationContext<
-					QueryTx<NoInfer<Tx>, NoInfer<Authorizers[K]>, NoInfer<Readers[K & string]>>,
-					NoInfer<QueryOutput<Schemas[K & string]>>
-				>,
+				context: QueryAuthorizationContext<NoInfer<QueryOutput<Schemas[K & string]>>>,
 			) => unknown);
 	};
 } & {
 	[K in keyof Readers]: QuerySlots & {
-		/**
-		 * Read application data using tx, parsed input, and access.
-		 * The result is returned only after query ensures pass.
-		 * @param context Parsed query input, actor, tx, and access.
-		 */
-		readonly read: (
-			context: QueryContext<
-				QueryTx<NoInfer<Tx>, NoInfer<Authorizers[K & string]>, Readers[K]>,
-				NoInfer<QueryOutput<Schemas[K & string]>>,
-				NoInfer<QueryAccess<Authorizers[K & string]>>
-			>,
-		) => unknown;
+		readonly read: Readers[K] &
+			((
+				context: QueryContext<
+					NoInfer<QueryOutput<Schemas[K & string]>>,
+					NoInfer<QueryAccess<Authorizers[K & string]>>
+				>,
+			) => unknown);
 	};
 } & {
 	[K in keyof Results]: {
@@ -773,7 +712,7 @@ type QueryDefinitions<
 		/**
 		 * Authorize the query and return access data for read.
 		 * Throws stop the read; asynchronous authorization is awaited.
-		 * @param context Parsed query input, actor, and storage context.
+		 * @param context Parsed query input and actor.
 		 */
 		readonly authorize?: unknown;
 		/**
@@ -784,17 +723,12 @@ type QueryDefinitions<
 			input: unknown,
 		) => Awaitable<NoInfer<QueryOutput<Schemas[K & string]>>>;
 		/**
-		 * Read application data using tx, parsed input, and access.
+		 * Read application data using parsed input and access.
 		 * The result is returned only after query ensures pass.
-		 * @param context Parsed query input, actor, tx, and authorization result.
+		 * @param context Parsed query input, actor, and authorization result.
 		 */
 		readonly read: (
 			context: QueryContext<
-				QueryTx<
-					NoInfer<Tx>,
-					NoInfer<Authorizers[K & string]>,
-					NoInfer<Readers[K & string]>
-				>,
 				NoInfer<QueryOutput<Schemas[K & string]>>,
 				NoInfer<QueryAccess<Authorizers[K & string]>>
 			>,
@@ -822,23 +756,16 @@ type QueryDefinitions<
 };
 
 type QueryMachine<
-	Tx,
 	Schemas extends Record<string, unknown>,
-	Authorizers extends Record<string, unknown>,
-	Readers extends Record<string, unknown>,
 	Results extends Record<string, unknown>,
 > = {
 	/**
-	 * Parse, authorize, read, and check a named query using the supplied tx.
+	 * Parse, authorize, read, and check a named query using the supplied input.
 	 * Returns the read result after all synchronous postconditions pass.
 	 * @param command Storage context, query name, actor, and raw input.
 	 */
 	readonly query: <K extends Extract<keyof Results, string>>(
-		command: QueryCommand<
-			K,
-			NoInfer<QueryInput<Schemas[K]>>,
-			QueryTx<Tx, Authorizers[K], Readers[K]>
-		>,
+		command: QueryCommand<K, NoInfer<QueryInput<Schemas[K]>>>,
 	) => Promise<Awaited<Results[K]>>;
 };
 
@@ -855,7 +782,7 @@ type QueryOnly<
 	/**
 	 * Named reads with independent input and authorization contracts.
 	 */
-	readonly queries: QueryDefinitions<unknown, Schemas, Authorizers, Readers, Results>;
+	readonly queries: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 	readonly events?: never;
 	readonly key?: never;
 	readonly state?: never;
@@ -881,8 +808,8 @@ type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K 
 type Sources<State extends string> = Record<string, readonly State[] | readonly [null]>;
 type Destinations<State extends string> = Record<string, State>;
 
-type PersistedContext<Row, Input, Tx, Id, State extends string, From extends State | null> = Omit<
-	Context<Row, Input, Tx, Id, State, From>,
+type PersistedContext<Row, Input, Id, State extends string, From extends State | null> = Omit<
+	Context<Row, Input, Id, State, From>,
 	"row"
 > & { readonly row: Readonly<Row> };
 
@@ -897,7 +824,6 @@ type IdempotencyCommand<Event, Policies> = string extends keyof Policies
 		: { readonly idempotencyKey?: never };
 
 type RoutedCommand<
-	Tx,
 	Id,
 	Row extends object,
 	Schema,
@@ -908,31 +834,26 @@ type RoutedCommand<
 	Entry,
 	Policies,
 > = {
-	[Event in Extract<keyof From & keyof To, string>]: Omit<
-		Command<
-			Event,
-			InputOf<Schema>,
+	[Event in Extract<keyof From & keyof To, string>]: Command<
+		Event,
+		InputOf<Schema>,
+		Id,
+		PersistedContext<
+			Result<Row, StateKey, To[Event]>,
+			OutputOf<Schema>,
 			Id,
-			PersistedContext<
-				Result<Row, StateKey, To[Event]>,
-				OutputOf<Schema>,
-				Tx,
-				Id,
-				State,
-				From[Event][number]
-			> & { readonly event: Event; readonly to: To[Event] },
-			NoInfer<Entry>
-		> &
-			IdempotencyCommand<Event, Policies>,
-		"tx"
-	>;
+			State,
+			From[Event][number]
+		> & { readonly event: Event; readonly to: To[Event] },
+		NoInfer<Entry>
+	> &
+		IdempotencyCommand<Event, Policies>;
 }[Extract<keyof From & keyof To, string>];
 
 // Infer transition literals before typing their callbacks.
 type EventRule<
 	Row,
 	Input,
-	Tx,
 	Id,
 	State extends string,
 	Protected extends keyof Row,
@@ -946,7 +867,6 @@ type EventRule<
 	Rule<
 		Row,
 		Input,
-		Tx,
 		Id,
 		State,
 		Protected,
@@ -961,7 +881,7 @@ type EventRule<
 	 * Identify attempts and handle completed commands after authorization.
 	 */
 	readonly idempotency?: Enabled extends true
-		? Idempotency<Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> }, Input, Tx, Id>
+		? Idempotency<Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> }, Input, Id>
 		: never;
 	/**
 	 * Event authorization, including completed command retries.
@@ -971,7 +891,6 @@ type EventRule<
 		context: PhaseContext<
 			Row,
 			Input,
-			Tx,
 			Id,
 			State,
 			Enabled extends true ? State | Extract<From[number], null> : From[number]
@@ -984,7 +903,6 @@ type EventRule<
 	readonly effects?: Rule<
 		Row,
 		Input,
-		Tx,
 		Id,
 		State,
 		Protected,
@@ -1010,7 +928,6 @@ type EventRule<
 		? Rule<
 				Row,
 				Input,
-				Tx,
 				Id,
 				State,
 				Protected,
@@ -1023,7 +940,6 @@ type EventRule<
 };
 
 type Definition<
-	Tx,
 	Id,
 	Row extends object,
 	Schema,
@@ -1057,11 +973,14 @@ type Definition<
 	 */
 	readonly states: readonly State[];
 	/**
-	 * Load and coordinate access to the entity through the supplied tx.
+	 * Load and coordinate access to the entity through application-owned persistence.
 	 * Return undefined when absent; storage isolation is application-owned.
-	 * @param context Caller-owned storage context and entity identity.
+	 * @param context Parsed input and entity identity.
 	 */
-	readonly lock: (context: { readonly tx: Tx; readonly id: Id }) => Awaitable<Row | undefined>;
+	readonly lock: (context: {
+		readonly input: OutputOf<Schema>;
+		readonly id: Id;
+	}) => Awaitable<Row | undefined>;
 	/**
 	 * Conditionally persist the destination and all related business writes.
 	 * Return the saved row or undefined on conflict.
@@ -1070,7 +989,6 @@ type Definition<
 	readonly save: (
 		context: SaveContext<
 			NoInfer<Row>,
-			Tx,
 			Id,
 			State,
 			OutputOf<Schema>,
@@ -1078,12 +996,12 @@ type Definition<
 		>,
 	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
 	/**
-	 * Insert a missing entity and related writes using the caller tx.
+	 * Insert a missing entity and related writes using application-owned persistence.
 	 * Required when an event has [null] as its source.
 	 * @param context Missing entity context, destination, and initial patch.
 	 */
 	readonly create?: (
-		context: CreateContext<NoInfer<Row>, OutputOf<Schema>, Tx, Id, State>,
+		context: CreateContext<NoInfer<Row>, OutputOf<Schema>, Id, State>,
 	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
 	/**
 	 * Schema or parser for commands. Parsing precedes storage access.
@@ -1095,14 +1013,10 @@ type Definition<
 	 */
 	readonly validateInput?: (input: unknown) => Awaitable<OutputOf<Schema>>;
 	/**
-	 * Shared coordination before lock; use tx for cross-entity constraints.
+	 * Shared coordination before lock for cross-entity constraints.
 	 * @param context Parsed command data for coordination before lock.
 	 */
 	readonly scope?: (context: {
-		/**
-		 * Caller-owned transaction or storage context, borrowed unchanged.
-		 */
-		readonly tx: Tx;
 		/**
 		 * Entity identity requested by the command.
 		 */
@@ -1124,7 +1038,6 @@ type Definition<
 		context: PhaseContext<
 			NoInfer<Row>,
 			OutputOf<Schema>,
-			Tx,
 			Id,
 			State,
 			State | Extract<NoInfer<From[keyof From][number]>, null>
@@ -1138,7 +1051,6 @@ type Definition<
 		context: PhaseContext<
 			NoInfer<Row>,
 			OutputOf<Schema>,
-			Tx,
 			Id,
 			State,
 			State | Extract<NoInfer<From[keyof From][number]>, null>
@@ -1147,10 +1059,10 @@ type Definition<
 	/**
 	 * Read persisted facts before checks and after all transition writes.
 	 * Required for invariants and ensures; observations must remain stable.
-	 * @param context Transition identity and storage context for persisted facts.
+	 * @param context Transition identity and parsed input for persisted facts.
 	 */
 	readonly observe?: (
-		context: ObservationContext<OutputOf<Schema>, Tx, Id>,
+		context: ObservationContext<OutputOf<Schema>, Id>,
 	) => Awaitable<Observation>;
 	/**
 	 * Named synchronous predicates checked before and after writes.
@@ -1169,7 +1081,6 @@ type Definition<
 		[E in keyof From & keyof To]: EventRule<
 			NoInfer<Row>,
 			OutputOf<Schema>,
-			Tx,
 			Id,
 			State,
 			Key | StateKey,
@@ -1207,7 +1118,6 @@ type Definition<
 					Context<
 						NoInfer<Row>,
 						OutputOf<Schema>,
-						Tx,
 						Id,
 						State,
 						Enabled extends true
@@ -1229,8 +1139,8 @@ type Definition<
 					 */
 					readonly to: NoInfer<To>[E & keyof To];
 				},
-				Tx,
-				RoutedCommand<Tx, Id, Row, Schema, StateKey, State, From, To, Entry, Policies>,
+				OutputOf<Schema>,
+				RoutedCommand<Id, Row, Schema, StateKey, State, From, To, Entry, Policies>,
 				E extends keyof Targets ? Targets[E] : unknown
 			>;
 		};
@@ -1249,16 +1159,16 @@ type Definition<
 		};
 	};
 	/**
-	 * Persist the command auditEntry output in the supplied tx.
+	 * Persist the command auditEntry output with the same parsed input.
 	 * Runs after business writes and effect preparation, before final checks.
-	 * @param context Audit payload and the caller-owned storage context.
+	 * @param context Audit payload and parsed input.
 	 */
-	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
+	readonly audit?: (context: AuditContext<OutputOf<Schema>, Entry>) => Awaitable<unknown>;
 	/**
 	 * Runs outside the lifecycle after enclosing transitions succeed.
 	 * Use saved facts and effect names to arrange execution after commit.
-	 * Hook errors propagate; Continuant does not commit or roll back tx.
-	 * @param context Saved transition facts and requested effect names, without tx.
+	 * Hook errors propagate; Continuant does not commit or roll back storage.
+	 * @param context Saved transition facts and requested effect names.
 	 */
 	readonly onTransitionSuccess?: (
 		context: TransitionSuccessContext<
@@ -1272,15 +1182,15 @@ type Definition<
 };
 
 // Only declared absence events make creation mandatory.
-type CreationRequirement<Row, Input, Tx, Id, State extends string, From extends Sources<State>> =
+type CreationRequirement<Row, Input, Id, State extends string, From extends Sources<State>> =
 	null extends NoInfer<From[keyof From][number]>
 		? {
 				/**
-				 * Insert the missing entity and related writes through tx.
+				 * Insert the missing entity and related writes through application-owned persistence.
 				 * @param context Creation identity, input, destination, and patch.
 				 */
 				readonly create: (
-					context: CreateContext<NoInfer<Row>, Input, Tx, Id, State>,
+					context: CreateContext<NoInfer<Row>, Input, Id, State>,
 				) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
 			}
 		: unknown;
@@ -1290,7 +1200,6 @@ type CreationRequirement<Row, Input, Tx, Id, State extends string, From extends 
  * Returned by defineMachine; ordinary definitions need no generic arguments.
  */
 export type Machine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema,
@@ -1304,11 +1213,14 @@ export type Machine<
 	readonly [machineProtocol]: {
 		readonly resolveEffect: (context: { effect: string; route: string }) => {
 			readonly apply?: (
-				context: import("./effect-protocol.js").EffectHandoffContext<Tx, unknown, unknown>,
+				context: import("./effect-protocol.js").EffectHandoffContext<
+					OutputOf<Schema>,
+					unknown,
+					unknown
+				>,
 			) => Promise<void>;
 		};
 		readonly command?: RoutedCommand<
-			Tx,
 			Id,
 			Row,
 			Schema,
@@ -1340,10 +1252,10 @@ export type Machine<
 		) => State | undefined;
 	};
 	/**
-	 * Execute the command using caller-owned tx and return its saved row.
+	 * Execute the command and return its saved row.
 	 * Rejects on failed requirements. The caller owns storage consistency.
 	 * Database transactions must roll back failures and await commit.
-	 * @param command Storage context, entity, event, actor, input, and audit builder.
+	 * @param command Storage entity, event, actor, input, and audit builder.
 	 */
 	readonly send: <E extends Extract<keyof From & keyof To, string>>(
 		command: Command<
@@ -1353,7 +1265,6 @@ export type Machine<
 			PersistedContext<
 				Result<Row, StateKey, To[E]>,
 				OutputOf<Schema>,
-				Tx,
 				Id,
 				State,
 				From[E][number]
@@ -1361,8 +1272,7 @@ export type Machine<
 				readonly event: E;
 				readonly to: To[E];
 			},
-			NoInfer<Entry>,
-			Tx
+			NoInfer<Entry>
 		> &
 			IdempotencyCommand<NoInfer<E>, Policies>,
 	) => Promise<Result<Row, StateKey, To[E]>>;
@@ -1403,8 +1313,8 @@ function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>
 
 // Query metadata is captured once, outside the execution path.
 function compileQueries(name: string, definitions: unknown) {
-	type Base = QueryAuthorizationContext<unknown, unknown>;
-	type Read = QueryContext<unknown, unknown, unknown>;
+	type Base = QueryAuthorizationContext<unknown>;
+	type Read = QueryContext<unknown, unknown>;
 	type Ensures = QueryEnsuresContext<unknown, unknown, unknown>;
 	type Compiled = {
 		parse: ((input: unknown) => Awaitable<unknown>) | undefined;
@@ -1453,7 +1363,6 @@ function compileQueries(name: string, definitions: unknown) {
 		}
 	}
 	return async (command: QueryCommand<string, unknown>): Promise<unknown> => {
-		const { tx } = command;
 		return machineLifecycle(async () => {
 			const query = queries.get(command.query);
 			if (!query) throw new ContinuantError("STATE", "Unknown query");
@@ -1461,7 +1370,6 @@ function compileQueries(name: string, definitions: unknown) {
 				throw new ContinuantError("INPUT", "Actor identity is required");
 			const input = query.parse ? await query.parse(command.input) : command.input;
 			const context = {
-				tx,
 				input,
 				actor: command.actor,
 				query: command.query,
@@ -1470,7 +1378,7 @@ function compileQueries(name: string, definitions: unknown) {
 			if (query.authorize) context.access = await query.authorize(context);
 			const result = await query.read(context);
 			if (query.checks.length > 0) {
-				// Predicates share one context and never receive the transaction.
+				// Predicates share one context with the parsed input.
 				const facts = {
 					input,
 					actor: command.actor,
@@ -1507,7 +1415,7 @@ function compileQueries(name: string, definitions: unknown) {
 
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
@@ -1521,11 +1429,11 @@ export function defineMachine<
 	Results extends Record<string, unknown>,
 >(
 	definition: QueryOnly<Schemas, Authorizers, Readers, Results>,
-): Readonly<{ name: string }> & QueryMachine<unknown, Schemas, Authorizers, Readers, Results>;
+): Readonly<{ name: string }> & QueryMachine<Schemas, Results>;
 
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
@@ -1533,7 +1441,6 @@ export function defineMachine<
  * @returns A transition machine, query-only machine, or combined machine.
  */
 export function defineMachine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema = undefined,
@@ -1556,7 +1463,6 @@ export function defineMachine<
 	Targets extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
-		Tx,
 		Id,
 		Row,
 		Schema,
@@ -1574,11 +1480,11 @@ export function defineMachine<
 		Targets
 	> & {
 		readonly states: States;
-		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe: (
-			context: ObservationContext<OutputOf<Schema>, Tx, Id>,
+			context: ObservationContext<OutputOf<Schema>, Id>,
 		) => Awaitable<Observation>;
-	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From> &
+	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
 		DispatchRequirement<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
@@ -1587,11 +1493,11 @@ export function defineMachine<
 			States[number],
 			EffectNames<NoInfer<Effects>>
 		>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
-	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
@@ -1599,7 +1505,6 @@ export function defineMachine<
  * @returns A transition machine, query-only machine, or combined machine.
  */
 export function defineMachine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema = undefined,
@@ -1622,7 +1527,6 @@ export function defineMachine<
 	Targets extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
-		Tx,
 		Id,
 		Row,
 		Schema,
@@ -1640,9 +1544,9 @@ export function defineMachine<
 		Targets
 	> & {
 		readonly states: States;
-		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
-	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From> &
+	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
 		DispatchRequirement<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
@@ -1651,11 +1555,11 @@ export function defineMachine<
 			States[number],
 			EffectNames<NoInfer<Effects>>
 		>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
-	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
@@ -1663,7 +1567,6 @@ export function defineMachine<
  * @returns A transition machine, query-only machine, or combined machine.
  */
 export function defineMachine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema = undefined,
@@ -1686,7 +1589,6 @@ export function defineMachine<
 	Targets extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
-		Tx,
 		Id,
 		Row,
 		Schema,
@@ -1704,11 +1606,11 @@ export function defineMachine<
 		Targets
 	> & {
 		readonly states: States;
-		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe: (
-			context: ObservationContext<OutputOf<Schema>, Tx, Id>,
+			context: ObservationContext<OutputOf<Schema>, Id>,
 		) => Awaitable<Observation>;
-	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From> &
+	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
 		DispatchRequirement<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
@@ -1717,11 +1619,11 @@ export function defineMachine<
 			States[number],
 			EffectNames<NoInfer<Effects>>
 		>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
-	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
@@ -1729,7 +1631,6 @@ export function defineMachine<
  * @returns A transition machine, query-only machine, or combined machine.
  */
 export function defineMachine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema = undefined,
@@ -1752,7 +1653,6 @@ export function defineMachine<
 	Targets extends Record<string, unknown> = Record<never, never>,
 >(
 	definition: Definition<
-		Tx,
 		Id,
 		Row,
 		Schema,
@@ -1770,9 +1670,9 @@ export function defineMachine<
 		Targets
 	> & {
 		readonly states: States;
-		readonly queries?: QueryDefinitions<NoInfer<Tx>, Schemas, Authorizers, Readers, Results>;
+		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
-	} & CreationRequirement<Row, OutputOf<Schema>, Tx, Id, States[number], From> &
+	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
 		DispatchRequirement<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
@@ -1781,17 +1681,16 @@ export function defineMachine<
 			States[number],
 			EffectNames<NoInfer<Effects>>
 		>,
-): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
-	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
+): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
- * send validates, coordinates, authorizes, checks, and persists using tx.
+ * send validates, coordinates, authorizes, checks, and persists using application callbacks.
  * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  */
 export function defineMachine<
-	Tx,
 	Id,
 	Row extends object,
 	Schema = undefined,
@@ -1812,7 +1711,6 @@ export function defineMachine<
 >(value: unknown): unknown {
 	const configuration = value as
 		| (Definition<
-				Tx,
 				Id,
 				Row,
 				Schema,
@@ -1826,13 +1724,7 @@ export function defineMachine<
 				true
 		  > & {
 				readonly states: States;
-				readonly queries?: QueryDefinitions<
-					NoInfer<Tx>,
-					Schemas,
-					Authorizers,
-					Readers,
-					Results
-				>;
+				readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		  })
 		| QueryOnly<Schemas, Authorizers, Readers, Results>;
 	if (!configuration.name) throw new ContinuantError("DEFINITION", "Machine name is required");
@@ -1865,7 +1757,6 @@ export function defineMachine<
 		return Object.freeze({ name: configuration.name, query });
 	}
 	const definition = configuration as Definition<
-		Tx,
 		Id,
 		Row,
 		Schema,
@@ -1890,11 +1781,11 @@ export function defineMachine<
 	type State = States[number];
 	type Input = OutputOf<Schema>;
 	type Event = Extract<keyof From & keyof To, string>;
-	type RuntimeContext = PhaseContext<Row, Input, Tx, Id, State, State | null>;
+	type RuntimeContext = PhaseContext<Row, Input, Id, State, State | null>;
 	type RuntimeRule = Omit<
-		Rule<Row, Input, Tx, Id, State, Key | StateKey, State | null, State, Observation, StateKey>,
+		Rule<Row, Input, Id, State, Key | StateKey, State | null, State, Observation, StateKey>,
 		"effects"
-	> & { readonly effects?: readonly RuntimeEffectBinding<never, Tx>[] };
+	> & { readonly effects?: readonly RuntimeEffectBinding<never, Input>[] };
 	const stateKey = definition.state;
 	const idKey = definition.key;
 	const validStates = new Set<string>(definition.states);
@@ -1978,6 +1869,7 @@ export function defineMachine<
 			(!policy ||
 				typeof policy !== "object" ||
 				typeof policy.identify !== "function" ||
+				(policy.input !== undefined && typeof policy.input !== "function") ||
 				(policy.handle !== undefined && typeof policy.handle !== "function"))
 		)
 			throw new ContinuantError("DEFINITION", "Invalid idempotency callbacks");
@@ -2006,6 +1898,7 @@ export function defineMachine<
 					? {
 							idempotency: Object.freeze({
 								identify: policy.identify,
+								...(policy.input ? { input: policy.input } : {}),
 								...(policy.handle ? { handle: policy.handle } : {}),
 							}),
 						}
@@ -2066,7 +1959,7 @@ export function defineMachine<
 			}
 		}
 	}
-	async function read(context: ObservationContext<Input, Tx, Id>, phase: "before" | "after") {
+	async function read(context: ObservationContext<Input, Id>, phase: "before" | "after") {
 		try {
 			return (await observe?.(context)) as Observation;
 		} catch (cause) {
@@ -2114,7 +2007,7 @@ export function defineMachine<
 				!!binding.onResult,
 			]);
 			await binding.effect[effectProtocol].prepare({
-				tx: context.tx,
+				input: context.input,
 				...input,
 				existingOnly: replay,
 				route,
@@ -2126,24 +2019,15 @@ export function defineMachine<
 			E,
 			InputOf<Schema>,
 			Id,
-			PersistedContext<
-				Result<Row, StateKey, To[E]>,
-				Input,
-				Tx,
-				Id,
-				State,
-				From[E][number]
-			> & {
+			PersistedContext<Result<Row, StateKey, To[E]>, Input, Id, State, From[E][number]> & {
 				readonly event: E;
 				readonly to: To[E];
 			},
 			// Builders cannot widen the payload type accepted by the hook.
-			NoInfer<Entry>,
-			Tx
+			NoInfer<Entry>
 		>,
 		success: { context?: RuntimeContext },
 	): Promise<Result<Row, StateKey, To[E]>> {
-		const { tx } = command;
 		// Reject a missing audit hook before any storage callbacks.
 		const auditEntry = command.auditEntry;
 		if (auditEntry !== undefined && (typeof auditEntry !== "function" || !audit))
@@ -2170,14 +2054,14 @@ export function defineMachine<
 						command.event,
 						command.id,
 						command.actor,
-						input,
+						rule.idempotency.input ? await rule.idempotency.input(input) : input,
 					]),
 				})
 			: undefined;
 		// Shared coordination scopes must precede the entity lock.
-		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
+		if (scope) await scope({ input, actor: command.actor, id: command.id });
 		// The caller owns storage coordination and consistency.
-		const row = await lock({ tx, id: command.id });
+		const row = await lock({ input, id: command.id });
 		const creation = rule.from[0] === null;
 		if (!creation && row === undefined)
 			throw new ContinuantError("NOT_FOUND", "Entity not found");
@@ -2198,7 +2082,6 @@ export function defineMachine<
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid state");
 		const to = rule.idempotency ? rule.to : checkSource(row, from, command.event, creation);
 		const context: RuntimeContext = {
-			tx,
 			id: command.id,
 			row: row as RuntimeContext["row"],
 			input,
@@ -2213,7 +2096,6 @@ export function defineMachine<
 		let idempotency: IdempotencyContext | undefined;
 		if (rule.idempotency && identity) {
 			const identifyContext = {
-				tx,
 				id: command.id,
 				machine: name,
 				event: command.event,
@@ -2263,7 +2145,6 @@ export function defineMachine<
 		}
 		const observationContext = rule.observed
 			? {
-					tx,
 					id: command.id,
 					input,
 					actor: command.actor,
@@ -2296,7 +2177,6 @@ export function defineMachine<
 						patch: patch as Patch<Row> | undefined,
 					})
 				: await save({
-						tx,
 						id: command.id,
 						row: row as Readonly<Row>,
 						from,
@@ -2318,7 +2198,6 @@ export function defineMachine<
 				context as unknown as PersistedContext<
 					Result<Row, StateKey, To[E]>,
 					Input,
-					Tx,
 					Id,
 					State,
 					From[E][number]
@@ -2333,14 +2212,14 @@ export function defineMachine<
 					readonly to: To[E];
 				},
 			);
-			await audit({ tx, entry });
+			await audit({ input, entry });
 		}
 		// Re-read persisted facts after every write, including audit.
 		if (observationContext) {
 			const after = await read(observationContext, "after");
 			verify(invariants, after, command.event, "after");
 			if (rule.checks.length > 0) {
-				// Build one context without copying or exposing the transaction.
+				// Build one context with the borrowed parsed input.
 				verify(
 					rule.checks,
 					{
@@ -2368,7 +2247,7 @@ export function defineMachine<
 		const succeeded = onTransitionSuccess
 			? async () => {
 					if (success.context) {
-						const { tx: _tx, ...facts } = success.context;
+						const facts = success.context;
 						const effects = Object.freeze(
 							(rules.get(facts.event)?.effects ?? []).map(
 								(binding) => binding.effect.name,
@@ -2395,13 +2274,13 @@ export function defineMachine<
 				if (!result) return {};
 				return {
 					apply: async ({
-						tx,
+						input,
 						operation,
 						outcome,
-					}: EffectHandoffContext<Tx, unknown, unknown>) => {
-						const command = await result.command({ operation, outcome });
-						if (result.machine) await result.machine.send({ tx, ...command } as never);
-						else await scopedSend({ tx, ...command } as never);
+					}: EffectHandoffContext<OutputOf<Schema>, unknown, unknown>) => {
+						const command = await result.command({ input, operation, outcome });
+						if (result.machine) await result.machine.send(command as never);
+						else await scopedSend(command as never);
 					},
 				};
 			}

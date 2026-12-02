@@ -27,13 +27,13 @@ use [the Continuant skill](skills/continuant/SKILL.md) and its relevant referenc
 
 ## API and dependencies
 
-- Preserve the object API: `defineMachine({ ... })` and `send({ tx, ...command })`.
-- Infer row, transaction, identity, state, event, and audit types from callbacks.
+- Preserve the object API: `defineMachine({ ... })` and `send({ id, event, actor, input })`.
+- Infer row, input, identity, state, event, and audit types from callbacks.
   Retain support for explicit type annotations. Treat long generic workarounds
   for ordinary definitions as inference defects, including machines that mix
   events with and without effects.
-- Keep `lock` and `save` in the machine definition. Use the caller's storage context.
-  `tx` is an application-owned storage context with no imposed shape.
+- Keep `lock` and `save` in the machine definition. The application owns persistence.
+  Input is optional and application-defined, with no required storage handle.
 - Keep runtime, development, and peer dependencies at zero.
 - Do not add ORM imports, database adapters, factories, or registries to the core.
 - Keep the public entry points `continuant` and `continuant/effects`.
@@ -46,7 +46,7 @@ use [the Continuant skill](skills/continuant/SKILL.md) and its relevant referenc
 - Preserve validation, coordination, authorization, guards, and conditional saves.
 - Validate loaded and saved row identity and state.
 - Reject patches to identity, state, and prototype fields.
-- Borrow transaction, row, input, actor, and payload references. Treat them as
+- Borrow row, input, actor, and payload references. Treat them as
   immutable. Do not add deep copies to the execution path.
 - Keep all related business writes in `create` or `save` and audit writes in the
   supplied storage context. Do not restore a separate `writeRelated` flow.
@@ -73,13 +73,14 @@ use [the Continuant skill](skills/continuant/SKILL.md) and its relevant referenc
 - Preserve effect storage, fenced claims, stable fingerprints and provider keys,
   reconciliation before uncertain retries, and idempotency retention limits.
 - Route machine-backed outcomes through binding `onResult` commands. Storage
-  must await `apply({ tx })` inside the same accepted atomic outcome boundary.
+  must await `apply({ input })` inside the same accepted atomic outcome boundary.
 - Provider `handle` receives validated input and execution metadata, never tx.
   Keep transactional preparation separate from provider execution after commit.
 - Preserve asynchronous ancestor tracking without blocking unrelated work.
 - Completed command retries recover existing preparations; they cannot create
   missing records. Keep claim, preparation, and settlement methods private.
-- Keep tx inside context objects wherever storage callbacks need it.
+- Pass validated input unchanged through lifecycle callbacks.
+  Do not reserve tx or require storage in machine inputs.
   Do not add a separate public effect executor, registry, or background worker.
 
 ## Skills and documentation

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { defineMachine, InvariantError, QueryInvariantError } from "../src/index.js";
 import { createDatabase, type Transaction } from "./database.js";
+import { fixtureInput } from "./input-fixture.js";
 
 for (const creation of [false, true]) {
 	const writer = creation ? "create" : "save";
@@ -48,44 +49,58 @@ for (const creation of [false, true]) {
 				}
 				let observations = 0;
 				const machine = defineMachine({
+					input: fixtureInput((input: { count: number }) => step("parse", () => input)),
 					name: "fault-matrix",
 					key: "id",
 					state: "status",
 					states: ["pending", "approved"],
-					input: (input: { count: number }) => step("parse", () => input),
 					scope: () => step("scope", () => {}),
-					lock: ({ tx, id }: { tx: Transaction; id: string }) =>
-						step("lock", () => data.lock({ tx, id })),
+					lock: ({
+						input: { tx },
+						id,
+					}: {
+						input: { tx: Transaction; value: unknown };
+						id: string;
+					}) =>
+						step("lock", () => data.lock({ input: { tx: tx, value: undefined }, id })),
 					authorize: () => step("authorize", () => {}),
 					guard: () => step("guard", () => {}),
-					save: async ({ tx, id, row, from, to, patch }) => {
+					save: async ({ input: { tx }, id, row, from, to, patch }) => {
 						const saved = await step("save", () =>
-							data.save({ tx, id, row, from, to, patch }),
+							data.save({
+								input: { tx: tx, value: undefined },
+								id,
+								row,
+								from,
+								to,
+								patch,
+							}),
 						);
 						await step("related", () => {
 							tx.connection.run("INSERT INTO log VALUES ('related')");
 						});
 						return saved;
 					},
-					create: async ({ tx, id, to, input }) => {
+					create: async ({ input: { tx, value: input }, id, to }) => {
 						const saved = await step("create", () => {
 							tx.connection.run("INSERT INTO requests VALUES (?, ?, '', ?)", [
 								id,
 								to,
 								input.count,
 							]);
-							return data.lock({ tx, id });
+							return data.lock({ input: { tx: tx, value: undefined }, id });
 						});
 						await step("related", () => {
 							tx.connection.run("INSERT INTO log VALUES ('related')");
 						});
 						return saved;
 					},
-					observe: ({ tx, id }) => {
+					observe: ({ input: { tx }, id }) => {
 						const phase = observations++ === 0 ? "before" : "after";
 						return step(`observe-${phase}`, () => ({
 							phase,
-							count: data.lock({ tx, id })?.count ?? 0,
+							count:
+								data.lock({ input: { tx: tx, value: undefined }, id })?.count ?? 0,
 						}));
 					},
 					invariants: {
@@ -94,7 +109,12 @@ for (const creation of [false, true]) {
 							return true;
 						},
 					},
-					audit: ({ tx }: { tx: Transaction; entry: string }) =>
+					audit: ({
+						input: { tx },
+					}: {
+						input: { tx: Transaction; value: unknown };
+						entry: string;
+					}) =>
 						step("audit", () => {
 							tx.connection.run("INSERT INTO log VALUES ('audit')");
 						}),
@@ -104,7 +124,8 @@ for (const creation of [false, true]) {
 							to: "approved",
 							authorize: () => step("event-authorize", () => {}),
 							guard: () => step("event-guard", () => {}),
-							patch: ({ input }) => step("patch", () => ({ count: input.count })),
+							patch: ({ input: { value: input } }) =>
+								step("patch", () => ({ count: input.count })),
 							ensures: {
 								correct: () => {
 									touch("ensures");
@@ -112,6 +133,7 @@ for (const creation of [false, true]) {
 								},
 							},
 							idempotency: {
+								input: (input) => input.value,
 								identify: ({ key, fingerprint }) =>
 									step("identify", () => ({ key, fingerprint, attempt: 1 })),
 							},
@@ -122,11 +144,10 @@ for (const creation of [false, true]) {
 				try {
 					await data.transaction((tx) =>
 						machine.send({
-							tx: tx,
+							input: { tx: tx, value: { count: 7 } },
 							id: creation ? "new" : "request",
 							event: "approve",
 							actor: { id: "reviewer" },
-							input: { count: 7 },
 							idempotencyKey: "command",
 							auditEntry: () => step("entry", () => "approved"),
 						}),
@@ -176,9 +197,13 @@ for (const asynchronous of [false, true]) {
 				name: "query-faults",
 				queries: {
 					find: {
-						input: (input: string) => step("parse", () => input),
-						authorize: ({ tx }: { tx: Transaction }) => step("authorize", () => tx),
-						read: ({ tx }: { tx: Transaction }) =>
+						input: fixtureInput((input: string) => step("parse", () => input)),
+						authorize: ({
+							input: { tx },
+						}: {
+							input: { tx: Transaction; value: unknown };
+						}) => step("authorize", () => tx),
+						read: ({ input: { tx } }: { input: { tx: Transaction; value: unknown } }) =>
 							step("read", () => {
 								tx.connection.run("UPDATE requests SET count = 1");
 								return 1;
@@ -195,7 +220,11 @@ for (const asynchronous of [false, true]) {
 			let rejected: unknown;
 			try {
 				await data.transaction((tx) =>
-					query.query({ tx: tx, query: "find", actor: { id: "reader" }, input: "x" }),
+					query.query({
+						input: { tx: tx, value: "x" },
+						query: "find",
+						actor: { id: "reader" },
+					}),
 				);
 			} catch (caught) {
 				rejected = caught;
