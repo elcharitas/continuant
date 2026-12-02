@@ -40,10 +40,11 @@ function setup(name = "payment.confirm", id = "attempt") {
 	>[0] = {
 		name,
 		...store.storage,
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		clock: () => now,
-		invoke: async (current) => {
+		handle: async (current) => {
 			if (decline) return { status: "failed", reason: "Declined" } as const;
 			// Provider receipts survive response loss and worker retries.
 			provider ??= { receipt: current.idempotencyKey };
@@ -75,7 +76,7 @@ function setup(name = "payment.confirm", id = "attempt") {
 		invoked,
 		store,
 		prepare: (snapshot: Snapshot = { amount: 60 }) =>
-			effect[effectProtocol].prepare({ credit: () => {} }, { id, snapshot }),
+			effect[effectProtocol].prepare({ tx: { credit: () => {} }, id, snapshot }),
 		get operation() {
 			return store.rows.get(id);
 		},
@@ -245,7 +246,7 @@ test("effect preparation ignores caller fingerprint overrides", async () => {
 		snapshot: { amount: 60 },
 		fingerprint: "caller-value",
 	};
-	await state.effect[effectProtocol].prepare({ credit: () => {} }, input);
+	await state.effect[effectProtocol].prepare({ tx: { credit: () => {} }, ...input });
 	expect(state.operation?.fingerprint).not.toBe(input.fingerprint);
 });
 
@@ -260,7 +261,7 @@ test("unsupported effect snapshots fail before storage preparation", async () =>
 
 test("effects expose no public execution methods, and handoff is optional", async () => {
 	const state = setup();
-	expect(Object.keys(state.effect)).toEqual(["name"]);
+	expect(Object.keys(state.effect)).toEqual(["name", "send"]);
 	const effect = state.withoutHandoff();
 	await state.prepare();
 	expect((await effect[effectProtocol].run("attempt")).status).toBe("settled");
@@ -301,16 +302,16 @@ for (const mode of [
 			save: async (context) => {
 				if (context.row.state !== "settled") return state.store.storage.save(context);
 				const tx = { credit: () => {} };
-				if (mode === "not-awaited") void context.apply?.(tx);
+				if (mode === "not-awaited") void context.apply?.({ tx });
 				if (mode === "twice") {
-					await context.apply?.(tx);
-					await context.apply?.(tx).catch(() => {});
+					await context.apply?.({ tx });
+					await context.apply?.({ tx }).catch(() => {});
 				}
 				if (mode === "rejected-write") {
-					await context.apply?.(tx);
+					await context.apply?.({ tx });
 					return undefined;
 				}
-				if (mode === "swallowed-error") await context.apply?.(tx).catch(() => {});
+				if (mode === "swallowed-error") await context.apply?.({ tx }).catch(() => {});
 				return context.row;
 			},
 		});
@@ -327,7 +328,7 @@ test("uncertain storage failures propagate without a second write attempt", asyn
 	await state.prepare();
 	let writes = 0;
 	const effect = state.configure({
-		invoke: () => {
+		handle: () => {
 			throw new Error("Response lost");
 		},
 		save: (context) => {
@@ -381,11 +382,11 @@ test("invalid conditional saves cannot reach the provider", async () => {
 test("pending and malformed provider outcomes stay uncertain without handoff", async () => {
 	const state = setup();
 	await state.prepare();
-	const malformed = state.configure({ invoke: () => ({ status: "succeeded" }) as never });
+	const malformed = state.configure({ handle: () => ({ status: "succeeded" }) as never });
 	expect((await malformed[effectProtocol].run("attempt")).status).toBe("uncertain");
 	let calls = 0;
 	const pending = state.configure({
-		invoke: () => {
+		handle: () => {
 			calls++;
 			return { status: "succeeded", value: { receipt: "wrong" } };
 		},
@@ -416,7 +417,7 @@ for (const phase of ["lock", "guard", "save", "query"] as const) {
 			key: "id",
 			state: "status",
 			states: ["pending", "done"],
-			lock: async (_tx: object, id: string) => {
+			lock: async ({ tx: _tx, id }: { tx: object; id: string }) => {
 				if (phase === "lock") await reject();
 				return { id, status: "pending" };
 			},
@@ -435,8 +436,8 @@ for (const phase of ["lock", "guard", "save", "query"] as const) {
 		});
 		const execution =
 			phase === "query"
-				? machine.query({}, { query: "inspect", actor: { id: "test" } })
-				: machine.send({}, { id: "one", event: "finish", actor: { id: "test" } });
+				? machine.query({ tx: {}, query: "inspect", actor: { id: "test" } })
+				: machine.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
 		await expect(execution).rejects.toMatchObject({ code: "LIFECYCLE" });
 		expect(reads).toBe(0);
 		expect(state.provider).toBeUndefined();
@@ -460,7 +461,7 @@ test("a suspended machine does not block unrelated effect execution", async () =
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		events: {
 			finish: {
@@ -473,7 +474,7 @@ test("a suspended machine does not block unrelated effect execution", async () =
 			},
 		},
 	});
-	const transition = machine.send({}, { id: "one", event: "finish", actor: { id: "test" } });
+	const transition = machine.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
 	await started;
 	try {
 		expect((await state.effect[effectProtocol].run("attempt")).status).toBe("settled");
@@ -518,7 +519,7 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 					)
 					.get(row.version, JSON.stringify(row), id, version);
 				if (!saved) return undefined;
-				await apply?.(tx);
+				await apply?.({ tx });
 				return row;
 			}),
 	};
@@ -526,10 +527,11 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 	const effect = defineProvider({
 		name: "payment",
 		...store,
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		clock: () => now,
-		invoke: () => {
+		handle: () => {
 			calls++;
 			return { status: "succeeded", value: "receipt" };
 		},
@@ -542,12 +544,13 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 		states: ["pending", "requested", "paid"],
 		lock: data.lock,
 		save: async ({ tx, id, row, from, to, patch, event }) => {
-			const saved = await data.save(tx, id, row, from, to, patch);
+			const saved = await data.save({ tx, id, row, from, to, patch });
 			if (event === "paid" && failHandoff) throw new Error("Handoff failed");
 			return saved;
 		},
-		onTransitionSuccess: ({ event, dispatch }) => {
-			if (event === "request") dispatchPayment = dispatch;
+		onTransitionSuccess: ({ event }) => {
+			if (event === "request")
+				dispatchPayment = async () => [await effect.send({ id: "payment", machine })];
 		},
 		events: {
 			request: {
@@ -575,14 +578,18 @@ test("handoff uses the same SQLite transaction as the effect outcome", async () 
 	});
 	await expect(
 		data.transaction(async (tx) => {
-			await machine.send(tx, { id: "request", event: "request", actor: { id: "test" } });
+			await machine.send({ tx: tx, id: "request", event: "request", actor: { id: "test" } });
 			throw new Error("Original rollback");
 		}),
 	).rejects.toThrow("Original rollback");
 	expect(await store.load({ id: "payment" })).toBeUndefined();
 	expect(data.get("request")?.status).toBe("pending");
+	await expect(effect.send({ id: "payment", machine })).rejects.toMatchObject({
+		code: "NOT_FOUND",
+	});
+	expect(calls).toBe(0);
 	await data.transaction((tx) =>
-		machine.send(tx, { id: "request", event: "request", actor: { id: "test" } }),
+		machine.send({ tx: tx, id: "request", event: "request", actor: { id: "test" } }),
 	);
 	await expect(dispatchPayment()).rejects.toThrow("Handoff failed");
 	expect(data.get("request")?.status).toBe("requested");
@@ -640,21 +647,21 @@ test("nested asynchronous work retains its active parent machine lifecycle", asy
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		events: {
 			finish: {
 				from: ["pending"],
 				to: "done",
 				guard: async () => {
-					await inner.query({}, { query: "inspect", actor: { id: "test" } });
+					await inner.query({ tx: {}, query: "inspect", actor: { id: "test" } });
 					release();
 					await expect(detached).rejects.toMatchObject({ code: "LIFECYCLE" });
 				},
 			},
 		},
 	});
-	await outer.send({}, { id: "one", event: "finish", actor: { id: "test" } });
+	await outer.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } });
 	expect(state.provider).toBeUndefined();
 	expect((await state.effect[effectProtocol].run("attempt")).status).toBe("settled");
 });
@@ -701,7 +708,7 @@ test("a rejected ownership claim performs no provider work or handoff", async ()
 			expect(row.state).toBe("running");
 			return undefined;
 		},
-		invoke: () => {
+		handle: () => {
 			providerCalls++;
 			return { status: "succeeded", value: { receipt: "unowned" } };
 		},
@@ -725,19 +732,21 @@ test("dispatch rejects a different stored route before provider execution", asyn
 	const provider = defineProvider({
 		name: "routed",
 		...state.store.storage,
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
-		invoke: () => {
+		handle: () => {
 			throw new Error("Provider must not run");
 		},
 		reconcile: () => ({ status: "absent" }),
 	});
-	await provider[effectProtocol].prepare(
-		{ credit: () => {} },
-		{ id: "routed", snapshot: { amount: 60 } },
-		false,
-		"first",
-	);
+	await provider[effectProtocol].prepare({
+		tx: { credit: () => {} },
+		id: "routed",
+		snapshot: { amount: 60 },
+		existingOnly: false,
+		route: "first",
+	});
 	await expect(provider[effectProtocol].run("routed", undefined, "second")).rejects.toMatchObject(
 		{ code: "CONFLICT" },
 	);

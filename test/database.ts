@@ -26,19 +26,26 @@ export function createDatabase() {
 		get loaded() {
 			return loaded;
 		},
-		lock(tx: Transaction, id: string) {
+		lock({ tx, id }: { tx: Transaction; id: string }) {
 			check(tx);
 			loaded = select.get(id) ?? undefined;
 			return loaded;
 		},
-		save(
-			tx: Transaction,
-			id: string,
-			row: Readonly<Row>,
-			from: string,
-			to: string,
-			patch: Readonly<Partial<Row>> | undefined,
-		) {
+		save({
+			tx,
+			id,
+			row,
+			from,
+			to,
+			patch,
+		}: {
+			tx: Transaction;
+			id: string;
+			row: Readonly<Row>;
+			from: string;
+			to: string;
+			patch: Readonly<Partial<Row>> | undefined;
+		}) {
 			check(tx);
 			return (
 				update.get(

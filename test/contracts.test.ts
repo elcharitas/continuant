@@ -54,7 +54,7 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 				},
 				save: ({ tx, id, row, from, to }) => {
 					writes++;
-					return data.save(tx, id, row, from, to, { count: row.count + 1 });
+					return data.save({ tx, id, row, from, to, patch: { count: row.count + 1 } });
 				},
 				events: definitions,
 			});
@@ -69,7 +69,8 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 				let failure: unknown;
 				try {
 					result = await data.transaction((tx) =>
-						machine.send(tx, {
+						machine.send({
+							tx: tx,
 							id: "request",
 							event: at(events, event),
 							actor: { id: allowed ? "allowed" : "denied" },
@@ -112,7 +113,7 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			input: (input: { delta: number }) => input,
 			save: ({ tx, id, row, from, to, patch, idempotency }) => {
 				if (!idempotency) throw new Error("Missing command identity");
-				const saved = data.save(tx, id, row, from, to, patch);
+				const saved = data.save({ tx, id, row, from, to, patch });
 				if (!saved) return undefined;
 				tx.connection.run("INSERT INTO commands VALUES (?, ?, ?)", [
 					idempotency.key,
@@ -168,7 +169,8 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			let failure: unknown;
 			try {
 				result = await data.transaction((tx) =>
-					machine.send(tx, {
+					machine.send({
+						tx: tx,
 						id: "request",
 						event: "add",
 						actor: { id: "actor" },
@@ -223,7 +225,10 @@ test("a mismatched locked identity rejects before any transition callback", asyn
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, _id: string) => ({ id: "other", status: "pending" }),
+		lock: ({ tx: _tx, id: _id }: { tx: object; id: string }) => ({
+			id: "other",
+			status: "pending",
+		}),
 		authorize: () => {
 			calls.push("authorize");
 		},
@@ -240,14 +245,7 @@ test("a mismatched locked identity rejects before any transition callback", asyn
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	await expect(
-		machine.send(
-			{},
-			{
-				id: "requested",
-				event: "finish",
-				actor: { id: "actor" },
-			},
-		),
+		machine.send({ tx: {}, id: "requested", event: "finish", actor: { id: "actor" } }),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(calls).toEqual([]);
 });
@@ -259,7 +257,7 @@ test("conditional writer conflicts reject without reporting transition success",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: () => undefined,
 		onTransitionSuccess: () => {
 			successes++;
@@ -267,14 +265,7 @@ test("conditional writer conflicts reject without reporting transition success",
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	await expect(
-		machine.send(
-			{},
-			{
-				id: "one",
-				event: "finish",
-				actor: { id: "actor" },
-			},
-		),
+		machine.send({ tx: {}, id: "one", event: "finish", actor: { id: "actor" } }),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(successes).toBe(0);
 });

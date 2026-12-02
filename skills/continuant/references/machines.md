@@ -15,7 +15,7 @@ const reviews = defineMachine({
   key: "id",
   state: "status",
   states: ["pending", "approved"],
-  lock: (tx: typeof rows, id: string) => tx.get(id),
+  lock: ({ tx, id }: { tx: typeof rows; id: string }) => tx.get(id),
   save: ({ tx, id, from, to }) => {
     if (tx.get(id)?.status !== from) return;
     const row = { id, status: to };
@@ -25,7 +25,7 @@ const reviews = defineMachine({
   events: { approve: { from: ["pending"], to: "approved" } },
 });
 
-const row = await reviews.send(rows, {
+const row = await reviews.send({ tx: rows,
   id: "42", event: "approve", actor: { id: "reviewer" },
 });
 ```
@@ -34,13 +34,13 @@ Continuant infers the result's `status` as `"approved"`. This Map example demons
 
 ## Let the callbacks supply types
 
-The example annotates `lock` with its application storage type and identity. Its row return supplies the remaining machine types. A typed audit hook supplies the audit payload. For effects, a typed `load` callback supplies the transaction and stored-record types.
+The example annotates `lock` with its application storage type and identity. Its row return supplies the remaining machine types. A typed audit hook supplies the audit payload. For effects, the input validator supplies the raw and parsed input types.
 
 Keep application domain and storage types where they already belong. Avoid separate source/destination maps, observation interfaces, and positional generic arguments that repeat an inline machine definition. Use an explicit boundary annotation when inference lacks information; do not cast callback contexts or previous results to make errors disappear.
 
 ## Supply the application's storage rules
 
-- `lock(tx, id)` returns the existing row or `undefined` when absent. Do not filter it to the event's allowed source state: a completed retry may load a later valid state. Declare those valid stored states and let the event graph restrict fresh transitions. Continuant does not add a database lock around the callback.
+- `lock({ tx, id })` returns the existing row or `undefined` when absent. Do not filter it to the event's allowed source state: a completed retry may load a later valid state. Declare those valid stored states and let the event graph restrict fresh transitions. Continuant does not add a database lock around the callback.
 - `save(context)` conditionally updates the loaded source to the declared destination. Return the saved row, or `undefined` when the update conflicts.
 - `create(context)` inserts an absent entity. An event with `from: [null]` requires it. Return the created row, or `undefined` on conflict.
 - Writers receive parsed `input`, `actor`, `event`, `now`, and any idempotency metadata. Perform all related business writes there.
@@ -55,13 +55,13 @@ Enable an event's `idempotency` when repeating the same command should reuse a r
 
 The application implements `identify({ tx, key, fingerprint, ... })`. Coordinate that key atomically, echo the generated identity, and return a positive safe integer `attempt`. Include `previous: { row }` only when the command completed. Record the result with the business writes under the store's consistency rules. When writes are transactional, a failed transition must roll back the command result too.
 
-An optional `handle({ previous, ... })` returns the previous destination row or throws. Without a handler, a completed duplicate conflicts. Authorization still runs; a handled duplicate skips guards, business writers, audit, and transition checks. Recovering its dispatcher requires existing, consistent effect records.
+An optional `handle({ previous, ... })` returns the previous destination row or throws. Without a handler, a completed duplicate conflicts. Authorization still runs; a handled duplicate skips guards, business writers, audit, and transition checks. The success hook can report the effect names again. Preparation validates the existing operation records and does not recreate missing work.
 
-Continuant generates fingerprints from command data. Do not add a fingerprint input, a separate replay executor, or public effect execution calls.
+Continuant generates fingerprints from command data. Do not add a fingerprint input or a separate replay executor.
 
 ## Queries and auditing
 
-`machine.query(tx, { query, actor, input })` parses input, awaits query authorization, reads, and checks query `ensures`. Query authorization can return typed `access` for `read`. Query-only definitions need no transition writers.
+`machine.query({ tx, query, actor, input })` parses input, awaits query authorization, reads, and checks query `ensures`. Query authorization can return typed `access` for `read`. Query-only definitions need no transition writers.
 
 Configure `audit({ tx, entry })` on the machine and optionally supply `auditEntry(context)` on a command. Continuant constructs and persists that payload after business writes and effect preparation, before final checks. Omitting the builder skips auditing for that call.
 

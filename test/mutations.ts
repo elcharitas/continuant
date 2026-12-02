@@ -110,7 +110,7 @@ const mutations: Mutation[] = [
 	{
 		name: "skip declarative effect preparation",
 		file: "machine.ts",
-		before: "await prepareEffects(rule, context, effects);",
+		before: "await prepareEffects(rule, context);",
 		after: "void 0;",
 	},
 	{
@@ -194,8 +194,8 @@ const mutations: Mutation[] = [
 	{
 		name: "recreate missing effects on command replay",
 		file: "machine.ts",
-		before: "prepare(context.tx, input as never, replay, route)",
-		after: "prepare(context.tx, input as never, false, route)",
+		before: "existingOnly: replay,",
+		after: "existingOnly: false,",
 	},
 	{
 		name: "skip effect input conflict detection",
@@ -302,14 +302,38 @@ const mutations: Mutation[] = [
 	{
 		name: "skip the configured destination command",
 		file: "machine.ts",
-		before: "if (target) await target.send(storage, command);",
-		after: "if (target) void command;",
+		before: "await result.machine.send({ tx, ...command } as never);",
+		after: "void command;",
 	},
 	{
 		name: "dispatch through a different stored route",
 		file: "effects.ts",
 		before: "if (current.route !== route)",
 		after: "if (false)",
+	},
+	{
+		name: "skip direct input validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(command.input);",
+		after: "const snapshot = command.input as unknown as Snapshot;",
+	},
+	{
+		name: "accept a foreign machine binding",
+		file: "machine.ts",
+		before: "binding.effect.name !== effect || expected !== route",
+		after: "binding.effect.name !== effect",
+	},
+	{
+		name: "skip transactional effect validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(input.snapshot);",
+		after: "const snapshot = input.snapshot as unknown as Snapshot;",
+	},
+	{
+		name: "do not await direct validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(command.input);",
+		after: "const snapshot = parse(command.input) as unknown as Snapshot;",
 	},
 ];
 

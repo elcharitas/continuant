@@ -110,12 +110,12 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 		scope: () => {
 			calls.push("scope");
 		},
-		lock: (tx: Transaction, id: string) => {
+		lock: ({ tx, id }: { tx: Transaction; id: string }) => {
 			calls.push("lock");
 			tx.connection.exec(
 				"CREATE TABLE IF NOT EXISTS attempts (id TEXT, key TEXT, fingerprint TEXT, attempt INTEGER, completed INTEGER, count INTEGER, PRIMARY KEY (id, key))",
 			);
-			return data.lock(tx, id);
+			return data.lock({ tx, id });
 		},
 		authorize: () => {
 			calls.push("authorize");
@@ -131,11 +131,11 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 			]);
 			record(tx, id, input.count, idempotency);
 			calls.push("related");
-			return data.lock(tx, id);
+			return data.lock({ tx, id });
 		},
 		save: ({ tx, id, row, from, to, patch, idempotency }) => {
 			calls.push("save");
-			const result = data.save(tx, id, row, from, to, patch);
+			const result = data.save({ tx, id, row, from, to, patch });
 			if (result) {
 				record(tx, id, result.count, idempotency);
 				calls.push("related");
@@ -186,7 +186,7 @@ function setup(creation = false, handler = true, source: "pending" | "approved" 
 		policy,
 		machine,
 		command,
-		send: () => data.transaction((tx) => machine.send(tx, command)),
+		send: () => data.transaction((tx) => machine.send({ tx: tx, ...command })),
 		deny: () => {
 			deny = true;
 		},
@@ -254,7 +254,7 @@ test("reused keys reject changed input or actor before handling", async () => {
 	]) {
 		state.calls.length = 0;
 		await expect(
-			state.data.transaction((tx) => state.machine.send(tx, command)),
+			state.data.transaction((tx) => state.machine.send({ tx: tx, ...command })),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(state.calls).not.toContain("save");
 		expect(state.calls).not.toContain("handle");
@@ -300,10 +300,7 @@ test("a new key still follows source-state rules", async () => {
 	await state.send();
 	await expect(
 		state.data.transaction((tx) =>
-			state.machine.send(tx, {
-				...state.command,
-				idempotencyKey: "command-2",
-			}),
+			state.machine.send({ tx: tx, ...state.command, idempotencyKey: "command-2" }),
 		),
 	).rejects.toMatchObject({ code: "STATE" });
 });
@@ -316,10 +313,7 @@ test("self-transition commands are distinguished by key", async () => {
 	await state.send();
 	await state.send();
 	await state.data.transaction((tx) =>
-		state.machine.send(tx, {
-			...state.command,
-			idempotencyKey: "command-2",
-		}),
+		state.machine.send({ tx: tx, ...state.command, idempotencyKey: "command-2" }),
 	);
 	expect(state.calls.filter((call) => call === "save")).toHaveLength(2);
 });
@@ -380,12 +374,7 @@ test("unsupported fingerprint values fail before database callbacks", async () =
 	const state = setup();
 	const input = { count: 5, extra: () => {} };
 	await expect(
-		state.data.transaction((tx) =>
-			state.machine.send(tx, {
-				...state.command,
-				input,
-			}),
-		),
+		state.data.transaction((tx) => state.machine.send({ tx: tx, ...state.command, input })),
 	).rejects.toMatchObject({ code: "INPUT" });
 	expect(state.calls).toEqual(["parse"]);
 });
@@ -422,7 +411,7 @@ function boundary() {
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		lock: (_tx: object, id: string): Value => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }): Value => ({ id, status: "pending" }),
 		save: ({ row, to, idempotency }) => {
 			calls++;
 			identity = idempotency;
@@ -438,7 +427,7 @@ function boundary() {
 		machine,
 		command,
 		policy,
-		send: () => machine.send({}, command),
+		send: () => machine.send({ tx: {}, ...command }),
 		setIdentified: (value: unknown) => {
 			identified = value;
 			hasIdentified = true;
@@ -533,17 +522,14 @@ test("keys are checked before parsing or locking", async () => {
 		const state = setup();
 		await expect(
 			state.data.transaction((tx) =>
-				state.machine.send(tx, {
-					...state.command,
-					idempotencyKey: key,
-				} as never),
+				state.machine.send({ tx: tx, ...state.command, idempotencyKey: key } as never),
 			),
 		).rejects.toMatchObject({ code: "INPUT" });
 		expect(state.calls).toEqual([]);
 	}
 	const state = boundary();
 	await expect(
-		state.machine.send({}, { ...state.command, event: "ordinary" } as never),
+		state.machine.send({ tx: {}, ...state.command, event: "ordinary" } as never),
 	).rejects.toMatchObject({ code: "INPUT" });
 	expect(state.calls).toBe(0);
 });
@@ -588,7 +574,8 @@ test("non-enumerable protected patches reject before either writer", async () =>
 			});
 			await expect(
 				data.transaction((tx) =>
-					machine.send(tx, {
+					machine.send({
+						tx: tx,
 						id: creation ? "new" : "request",
 						event: "approve",
 						actor,
@@ -623,13 +610,7 @@ test("protected accessors reject without invoking their getter", async () => {
 		events: { approve: { from: ["pending"], to: "approved", patch: () => patch } },
 	});
 	await expect(
-		data.transaction((tx) =>
-			machine.send(tx, {
-				id: "request",
-				event: "approve",
-				actor,
-			}),
-		),
+		data.transaction((tx) => machine.send({ tx: tx, id: "request", event: "approve", actor })),
 	).rejects.toMatchObject({ code: "PATCH" });
 	expect(writes).toBe(0);
 	expect(getterCalls).toBe(0);
@@ -646,7 +627,13 @@ test("existing null states reject before authorization or identification", async
 			key: "id",
 			state: "status",
 			states: ["pending", "approved"],
-			lock: (_tx: object, id: string): { id: string; status: string | null } => ({
+			lock: ({
+				tx: _tx,
+				id,
+			}: {
+				tx: object;
+				id: string;
+			}): { id: string; status: string | null } => ({
 				id,
 				status: null,
 			}),
@@ -684,15 +671,13 @@ test("existing null states reject before authorization or identification", async
 			},
 		});
 		await expect(
-			machine.send(
-				{},
-				{
-					id: "existing",
-					event: "approve",
-					actor,
-					idempotencyKey: "completed-command",
-				},
-			),
+			machine.send({
+				tx: {},
+				id: "existing",
+				event: "approve",
+				actor,
+				idempotencyKey: "completed-command",
+			}),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect([authorization, identification, handling, writes]).toEqual([0, 0, 0, 0]);
 	}

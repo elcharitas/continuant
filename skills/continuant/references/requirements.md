@@ -52,7 +52,7 @@ For a transfer, observe both balances and verify both persisted deltas after the
 
 ## Failure and verification
 
-An `InvariantError` identifies the machine, event, rule, and `before` or `after` phase. Observation failures use `$observe` as the rule and retain their cause. `QueryInvariantError` identifies the query and failed rule. Other application callback errors propagate unless the effect protocol defines provider uncertainty.
+An `InvariantError` identifies the machine, event, rule, and `before` or `after` phase. Observation failures use `$observe` as the rule and retain their cause. `QueryInvariantError` identifies the query and failed rule. Other application callback errors propagate. Effect validation failures propagate. Machine-backed provider failures follow the uncertainty and reconciliation protocol; direct handler errors propagate.
 
 A failed final check can occur after storage writes. The application must roll back its transaction; an in-memory integration needs its own staging to support rollback.
 

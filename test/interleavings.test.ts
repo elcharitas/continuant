@@ -31,7 +31,7 @@ for (const winner of [0, 1] as const) {
 				key: "id",
 				state: "status",
 				states: ["pending", "approved", "rejected"],
-				lock: async (tx: { worker: 0 | 1 }, id: string) => {
+				lock: async ({ tx, id }: { tx: { worker: 0 | 1 }; id: string }) => {
 					const row =
 						connection
 							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
@@ -63,10 +63,12 @@ for (const winner of [0, 1] as const) {
 			});
 			const attempts = (["approve", "reject"] as const).map((event, worker) =>
 				machine
-					.send(
-						{ worker: worker as 0 | 1 },
-						{ id: "request", event, actor: { id: "reviewer" } },
-					)
+					.send({
+						tx: { worker: worker as 0 | 1 },
+						id: "request",
+						event,
+						actor: { id: "reviewer" },
+					})
 					.then(
 						(row) => ({ status: "success" as const, row }),
 						(error: unknown) => ({ status: "error" as const, error }),
@@ -104,13 +106,13 @@ test("a queued duplicate sees completion after the first transaction commits", a
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		lock: (tx: Parameters<typeof data.lock>[0], id: string) => {
+		lock: ({ tx, id }: { tx: Parameters<typeof data.lock>[0]["tx"]; id: string }) => {
 			locks++;
-			return data.lock(tx, id);
+			return data.lock({ tx, id });
 		},
 		save: async ({ tx, id, row, from, to, idempotency }) => {
 			writes++;
-			const result = data.save(tx, id, row, from, to, undefined);
+			const result = data.save({ tx, id, row, from, to, patch: undefined });
 			if (!idempotency) throw new Error("Missing command identity");
 			tx.connection.run("INSERT INTO commands VALUES (?, ?)", [
 				idempotency.key,
@@ -126,7 +128,7 @@ test("a queued duplicate sees completion after the first transaction commits", a
 				to: "approved",
 				idempotency: {
 					identify: ({ tx, id, key, fingerprint }) => {
-						const row = data.lock(tx, id);
+						const row = data.lock({ tx, id });
 						if (!row) throw new Error("Missing row");
 						const previous = tx.connection
 							.query<{ fingerprint: string }, [string]>(
@@ -160,9 +162,9 @@ test("a queued duplicate sees completion after the first transaction commits", a
 		actor: { id: "reviewer" },
 		idempotencyKey: "same-command",
 	};
-	const first = data.transaction((tx) => machine.send(tx, command));
+	const first = data.transaction((tx) => machine.send({ tx: tx, ...command }));
 	await saving.promise;
-	const duplicate = data.transaction((tx) => machine.send(tx, command));
+	const duplicate = data.transaction((tx) => machine.send({ tx: tx, ...command }));
 	expect(locks).toBe(1);
 	resume.release();
 	expect(await duplicate).toEqual(await first);
@@ -195,10 +197,11 @@ for (const oldResponseFirst of [true, false]) {
 		const effect = defineDurableEffect({
 			name: "payment",
 			...store.storage,
+			input: (value) => value,
 			leaseMs: 10,
 			maximumIdempotencyAgeMs: 100,
 			clock: () => now,
-			invoke: async () => {
+			handle: async () => {
 				invocations++;
 				invoked.release();
 				await response.promise;
@@ -212,10 +215,11 @@ for (const oldResponseFirst of [true, false]) {
 			},
 			handoff: ({ tx }) => tx.credit(),
 		});
-		await effect[effectProtocol].prepare(
-			{ credit: () => {} },
-			{ id: "operation", snapshot: { amount: 60 } },
-		);
+		await effect[effectProtocol].prepare({
+			tx: { credit: () => {} },
+			id: "operation",
+			snapshot: { amount: 60 },
+		});
 		const first = effect[effectProtocol].run("operation");
 		await invoked.promise;
 		expect((await effect[effectProtocol].run("operation")).status).toBe("busy");
@@ -254,6 +258,7 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 		const effect = defineDurableEffect({
 			name: "boundary",
 			...store.storage,
+			input: (value) => value,
 			leaseMs: 10,
 			maximumIdempotencyAgeMs: 100,
 			clock: () => now,
@@ -261,7 +266,7 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 				now = reconciliationEndsAt;
 				return { status: "absent" };
 			},
-			invoke: () => {
+			handle: () => {
 				invocations++;
 				return { status: "succeeded", value: "receipt" };
 			},
@@ -269,7 +274,11 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 				completions++;
 			},
 		});
-		await effect[effectProtocol].prepare(undefined, { id: "operation", snapshot: undefined });
+		await effect[effectProtocol].prepare({
+			tx: undefined,
+			id: "operation",
+			snapshot: undefined,
+		});
 		const row = store.rows.get("operation");
 		if (!row) throw new Error("Missing prepared operation");
 		store.rows.set("operation", {

@@ -21,12 +21,13 @@ These references describe the version shipped with this skill. If an independent
 
 ## Keep the machine in control
 
-- Define transitions with `defineMachine({ ... })` and execute them with `machine.send(tx, command)`.
-- Start with inferred factory calls. Supply types at data boundaries such as `lock`, effect `load`, or the audit entry hook. Do not repeat inferred types across callbacks or default to a long machine generic signature. Report an inference failure rather than hiding it with casts.
+- Define transitions with `defineMachine({ ... })` and execute them with `machine.send({ tx, ...command })`.
+- Show definition fields explicitly in examples.
+- Start with inferred factory calls. Supply types at data boundaries such as `lock`, effect `input`, or the audit entry hook. Do not repeat inferred types across callbacks or default to a long machine generic signature. Report an inference failure rather than hiding it with casts.
 - Treat `tx` as the application's storage service. It can be a database transaction, an in-memory store, or another valid object.
 - Express requirements through machine callbacks rather than building a second transition executor around `send`.
 - Keep related business writes in `create` or `save`, and keep audit writes in the same supplied context.
-- Declare external work as event `effects`. Dispatch immediately when the store is ready, or retain every deferred dispatcher under application storage rules. Use the binding's `onResult` to return a command for the current machine or a configured target. Continuant supplies storage internally.
+- Declare effect bindings as event `effects`, preserving transactional preparation and `onResult`. The success hook receives effect names and transition facts without `tx`. After commit, execute prepared work with `effect.send({ id, machine })`, directly or from an application queue. Explicit `effect.send({ id, input })` invokes the handler without the machine-backed guarantees. Keep provider handlers free of storage contexts.
 - Use integration checks for expected business output and storage behavior where needed. Runtime checks enforce the declared boundaries; separate proof files are unnecessary.
 
 ## Finish

@@ -25,6 +25,7 @@ function setup(failure = "", automatic = false) {
 	);
 	const payment = defineDurableEffect({
 		name: "payment",
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
 		...store.storage,
@@ -34,7 +35,7 @@ function setup(failure = "", automatic = false) {
 			creates++;
 			return store.storage.create(context);
 		},
-		invoke: () => {
+		handle: () => {
 			calls.push("invoke");
 			return { status: "succeeded", value: "receipt" };
 		},
@@ -49,7 +50,7 @@ function setup(failure = "", automatic = false) {
 			calls.push("parse");
 			return input;
 		},
-		lock: (tx: Tx, id: string) => {
+		lock: ({ tx, id }: { tx: Tx; id: string }) => {
 			calls.push("lock");
 			return tx.rows.get(id);
 		},
@@ -86,11 +87,24 @@ function setup(failure = "", automatic = false) {
 			calls.push("audit");
 			if (failure === "audit") throw new Error("Audit failed");
 		},
-		onTransitionSuccess: async ({ tx, row, event, dispatch: deliver }) => {
+		onTransitionSuccess: async (context) => {
+			const { row, event, effects } = context;
+			expect(context).not.toHaveProperty("tx");
+			expect(context).not.toHaveProperty("dispatch");
+			const deliver = async () =>
+				effects.includes(payment.name)
+					? [
+							{
+								effect: payment.name,
+								id: `payment:${row.id}`,
+								...(await payment.send({ id: `payment:${row.id}`, machine })),
+							},
+						]
+					: [];
 			calls.push(`success:${event}`);
 			expect(row.status).toBe(event === "request" ? "requested" : "paid");
 			if (event === "request") {
-				expect(tx).toBe(storage);
+				expect(effects).toEqual([payment.name]);
 				dispatch = deliver;
 				if (automatic) await deliver();
 			}
@@ -149,7 +163,8 @@ function setup(failure = "", automatic = false) {
 		},
 	});
 	const send = () =>
-		machine.send(storage, {
+		machine.send({
+			tx: storage,
 			id: "order",
 			event: "request",
 			actor: { id: "customer" },
@@ -203,7 +218,7 @@ test("machine declares, prepares, checks, and dispatches its own effects", async
 		expect(next).toBeGreaterThan(previous);
 		previous = next;
 	}
-	expect(Object.keys(state.payment)).toEqual(["name"]);
+	expect(Object.keys(state.payment)).toEqual(["name", "send"]);
 });
 
 for (const failure of [
@@ -269,9 +284,10 @@ for (const failParent of [false, true]) {
 		const effect = defineDurableEffect({
 			name: "nested",
 			...store.storage,
+			input: (value) => value,
 			leaseMs: 100,
 			maximumIdempotencyAgeMs: 1000,
-			invoke: () => {
+			handle: () => {
 				calls.push("invoke");
 				return { status: "succeeded", value: "receipt" };
 			},
@@ -282,11 +298,11 @@ for (const failParent of [false, true]) {
 			key: "id",
 			state: "status",
 			states: ["pending", "done"],
-			lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+			lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 			save: ({ id, to }) => ({ id, status: to }),
-			onTransitionSuccess: async ({ dispatch }) => {
+			onTransitionSuccess: async ({ id }) => {
 				calls.push("child-success");
-				await dispatch();
+				await effect.send({ id, machine: child });
 			},
 			events: {
 				finish: {
@@ -301,9 +317,9 @@ for (const failParent of [false, true]) {
 			key: "id",
 			state: "status",
 			states: ["pending", "done"],
-			lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+			lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 			save: async ({ id, to }) => {
-				await child.send(tx, { id, event: "finish", actor: { id: "test" } });
+				await child.send({ tx: tx, id, event: "finish", actor: { id: "test" } });
 				calls.push("parent-save");
 				if (failParent) throw new Error("Parent failed");
 				return { id, status: to };
@@ -313,7 +329,7 @@ for (const failParent of [false, true]) {
 			},
 			events: { finish: { from: ["pending"], to: "done" } },
 		});
-		const result = parent.send(tx, { id: "one", event: "finish", actor: { id: "test" } });
+		const result = parent.send({ tx: tx, id: "one", event: "finish", actor: { id: "test" } });
 		if (failParent) {
 			await expect(result).rejects.toThrow("Parent failed");
 			expect(calls).toEqual(["parent-save"]);
@@ -332,7 +348,7 @@ test("a captured dispatcher cannot execute inside another machine lifecycle", as
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		events: {
 			finish: {
@@ -345,7 +361,7 @@ test("a captured dispatcher cannot execute inside another machine lifecycle", as
 		},
 	});
 	await expect(
-		other.send({}, { id: "one", event: "finish", actor: { id: "test" } }),
+		other.send({ tx: {}, id: "one", event: "finish", actor: { id: "test" } }),
 	).rejects.toMatchObject({ code: "LIFECYCLE" });
 	expect(state.calls).not.toContain("invoke");
 });
@@ -364,9 +380,10 @@ test("creation writers receive the full context before effect preparation", asyn
 	const effect = defineDurableEffect({
 		name: "created",
 		...store.storage,
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
-		invoke: ({ snapshot }) => {
+		handle: ({ input: snapshot }) => {
 			expect(written).toBe(true);
 			expect(snapshot.amount).toBe(60);
 			called = true;
@@ -381,7 +398,7 @@ test("creation writers receive the full context before effect preparation", asyn
 		states: ["pending"],
 		clock: () => now,
 		input: (value: { amount: number }) => value,
-		lock: (_tx: typeof tx, _id: string) =>
+		lock: ({ tx: _tx, id: _id }: { tx: typeof tx; id: string }) =>
 			undefined as { id: string; status: string; amount: number } | undefined,
 		create: (context) => {
 			expect(context.tx).toBe(tx);
@@ -397,7 +414,7 @@ test("creation writers receive the full context before effect preparation", asyn
 		save: () => {
 			throw new Error("Unexpected save");
 		},
-		onTransitionSuccess: ({ dispatch }) => dispatch(),
+		onTransitionSuccess: ({ id }) => effect.send({ id, machine }),
 		events: {
 			open: {
 				from: [null],
@@ -411,7 +428,7 @@ test("creation writers receive the full context before effect preparation", asyn
 			},
 		},
 	});
-	await machine.send(tx, { id: "created", event: "open", input, actor });
+	await machine.send({ tx: tx, id: "created", event: "open", input, actor });
 	expect(called).toBe(true);
 });
 
@@ -433,9 +450,10 @@ test("late child completion cannot dispatch after its parent failed", async () =
 	const effect = defineDurableEffect({
 		name: "late-child",
 		...store.storage,
+		input: (value) => value,
 		leaseMs: 100,
 		maximumIdempotencyAgeMs: 1000,
-		invoke: () => {
+		handle: () => {
 			invoked = true;
 			return { status: "succeeded", value: "receipt" };
 		},
@@ -448,7 +466,7 @@ test("late child completion cannot dispatch after its parent failed", async () =
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: ({ id, to }) => ({ id, status: to }),
 		observe: async () => {
 			if (++reads === 2) {
@@ -458,7 +476,7 @@ test("late child completion cannot dispatch after its parent failed", async () =
 			return true;
 		},
 		invariants: { valid: (facts) => facts },
-		onTransitionSuccess: ({ dispatch }) => dispatch(),
+		onTransitionSuccess: ({ id }) => effect.send({ id, machine }),
 		events: {
 			finish: {
 				from: ["pending"],
@@ -472,16 +490,16 @@ test("late child completion cannot dispatch after its parent failed", async () =
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({ tx: _tx, id }: { tx: object; id: string }) => ({ id, status: "pending" }),
 		save: async () => {
-			childResult = child.send(tx, { id: "one", event: "finish", actor: { id: "test" } });
+			childResult = child.send({ tx: tx, id: "one", event: "finish", actor: { id: "test" } });
 			await started;
 			throw new Error("Parent failed");
 		},
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	await expect(
-		parent.send(tx, { id: "one", event: "finish", actor: { id: "test" } }),
+		parent.send({ tx: tx, id: "one", event: "finish", actor: { id: "test" } }),
 	).rejects.toThrow("Parent failed");
 	release();
 	await childResult;
@@ -509,10 +527,11 @@ test("one provider effect routes to different machines and recovers rejected com
 	const provider = defineDurableEffect({
 		name: "reusable-provider",
 		...store.storage,
+		input: (value) => value,
 		leaseMs: 10,
 		maximumIdempotencyAgeMs: 100,
 		clock: () => now,
-		invoke: ({ snapshot }) => {
+		handle: ({ input: snapshot }) => {
 			calls++;
 			return snapshot.id === "first"
 				? { status: "succeeded", value: "receipt" }
@@ -525,7 +544,7 @@ test("one provider effect routes to different machines and recovers rejected com
 		key: "id",
 		state: "status",
 		states: ["pending", "confirmed"],
-		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		lock: ({ tx: storage, id }: { tx: Tx; id: string }) => storage.rows.get(id),
 		save: ({ tx: storage, id, row, to }) => {
 			const saved = { ...row, status: to };
 			storage.rows.set(id, saved);
@@ -546,7 +565,7 @@ test("one provider effect routes to different machines and recovers rejected com
 		key: "id",
 		state: "status",
 		states: ["pending", "declined"],
-		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		lock: ({ tx: storage, id }: { tx: Tx; id: string }) => storage.rows.get(id),
 		save: ({ tx: storage, id, row, to }) => {
 			const saved = { ...row, status: to };
 			storage.rows.set(id, saved);
@@ -560,14 +579,14 @@ test("one provider effect routes to different machines and recovers rejected com
 		key: "id",
 		state: "status",
 		states: ["pending", "requested"],
-		lock: (storage: Tx, id: string) => storage.rows.get(id),
+		lock: ({ tx: storage, id }: { tx: Tx; id: string }) => storage.rows.get(id),
 		save: ({ tx: storage, id, row, to }) => {
 			const saved = { ...row, status: to };
 			storage.rows.set(id, saved);
 			return saved;
 		},
-		onTransitionSuccess: ({ dispatch }) => {
-			dispatchers.push(dispatch);
+		onTransitionSuccess: ({ id }) => {
+			dispatchers.push(async () => [await provider.send({ id, machine: source })]);
 		},
 		events: {
 			requestReceipt: {
@@ -619,8 +638,8 @@ test("one provider effect routes to different machines and recovers rejected com
 			},
 		},
 	});
-	await source.send(tx, { id: "first", event: "requestReceipt", actor: { id: "user" } });
-	await source.send(tx, { id: "second", event: "requestNotice", actor: { id: "user" } });
+	await source.send({ tx: tx, id: "first", event: "requestReceipt", actor: { id: "user" } });
+	await source.send({ tx: tx, id: "second", event: "requestNotice", actor: { id: "user" } });
 	const first = dispatchers[0];
 	const second = dispatchers[1];
 	if (!first || !second) throw new Error("Missing dispatchers");
@@ -650,11 +669,11 @@ test("an operation cannot be prepared by a different event binding", async () =>
 		key: "id",
 		state: "status",
 		states: ["pending", "requested"],
-		lock: (_tx: Tx, id: string) => ({ id, status: "pending", amount: 60 }),
+		lock: ({ tx: _tx, id }: { tx: Tx; id: string }) => ({ id, status: "pending", amount: 60 }),
 		save: ({ row, to }) => ({ ...row, status: to }),
-		onTransitionSuccess: ({ dispatch }) => {
+		onTransitionSuccess: ({ id }) => {
 			successes++;
-			return dispatch();
+			return state.payment.send({ id: `payment:${id}`, machine: other });
 		},
 		events: {
 			request: {
@@ -673,11 +692,178 @@ test("an operation cannot be prepared by a different event binding", async () =>
 		},
 	});
 	await expect(
-		other.send(state.storage, { id: "order", event: "request", actor: { id: "user" } }),
+		other.send({ tx: state.storage, id: "order", event: "request", actor: { id: "user" } }),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(state.store.rows.get("payment:order")).toBe(existing);
 	expect(state.calls).not.toContain("invoke");
 	expect(successes).toBe(0);
 	await state.dispatch();
 	expect(state.storage.rows.get("order")?.status).toBe("paid");
+});
+
+test("a fresh worker recovers the binding without replaying the original transition", async () => {
+	const state = setup();
+	await state.send();
+	const job = JSON.parse(JSON.stringify({ id: "payment:order", machine: "order" })) as {
+		id: string;
+		machine: string;
+	};
+	let charges = 0;
+	const payment = defineDurableEffect({
+		name: "payment",
+		...state.store.storage,
+		leaseMs: 100,
+		maximumIdempotencyAgeMs: 1000,
+		input: (input: { orderId: string; amount: number }) => input,
+		handle: (context) => {
+			expect(context).not.toHaveProperty("tx");
+			charges += context.input.amount;
+			return { status: "succeeded", value: "receipt" };
+		},
+		reconcile: () => ({ status: "absent" }),
+	});
+	const machine = defineMachine({
+		name: "order",
+		key: "id",
+		state: "status",
+		states: ["pending", "requested", "paid"],
+		lock: ({ tx, id }: { tx: Tx; id: string }) => tx.rows.get(id),
+		save: ({ tx, id, row, to }) => {
+			const saved = { ...row, status: to };
+			tx.rows.set(id, saved);
+			return saved;
+		},
+		onTransitionSuccess: () => {},
+		events: {
+			request: {
+				from: ["pending"],
+				to: "requested",
+				effects: [
+					{
+						effect: payment,
+						input: ({ row }) => ({
+							id: `payment:${row.id}`,
+							snapshot: { orderId: row.id, amount: row.amount },
+						}),
+						onResult: {
+							command: ({ operation }) => ({
+								id: operation.snapshot.orderId,
+								event: "paid",
+								actor: { id: "provider" },
+							}),
+						},
+					},
+				],
+			},
+			paid: { from: ["requested"], to: "paid" },
+		},
+	});
+	expect(await payment.send({ id: job.id, machine })).toMatchObject({ status: "settled" });
+	expect(await payment.send({ id: job.id, machine })).toMatchObject({ status: "settled" });
+	expect(charges).toBe(60);
+	expect(state.storage.rows.get("order")?.status).toBe("paid");
+	expect(state.writes).toBe(1);
+});
+
+test("machine-backed send rejects missing work instead of directly calling the provider", async () => {
+	const state = setup();
+	await expect(
+		state.payment.send({ id: "missing", machine: state.machine }),
+	).rejects.toMatchObject({ code: "NOT_FOUND" });
+	expect(state.calls).not.toContain("invoke");
+	expect(state.store.rows.size).toBe(0);
+});
+
+test("the supplied machine must own the stored operation binding", async () => {
+	const state = setup();
+	await state.send();
+	const other = defineMachine({
+		name: "other",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id }: { tx: Tx; id: string }) => ({ id, status: "pending" }),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		events: { finish: { from: ["pending"], to: "done" } },
+	});
+	await expect(state.payment.send({ id: "payment:order", machine: other })).rejects.toMatchObject(
+		{ code: "CONFLICT" },
+	);
+	expect(state.calls).not.toContain("invoke");
+	expect(state.store.rows.get("payment:order")?.state).toBe("prepared");
+});
+
+test("direct input invocation does not prepare, claim, or route a machine command", async () => {
+	const state = setup();
+	expect(
+		await state.payment.send({ id: "standalone", input: { orderId: "order", amount: 60 } }),
+	).toEqual({ status: "succeeded", value: "receipt" });
+	expect(state.store.rows.size).toBe(0);
+	expect(state.storage.rows.get("order")?.status).toBe("pending");
+	expect(state.calls).toEqual(["invoke"]);
+});
+
+test("preparation validates raw input and recovery uses the persisted transformed snapshot", async () => {
+	const store = effectStorage<object, { amount: number }, string>(async (apply, commit) => {
+		await apply({});
+		commit();
+	});
+	let validations = 0;
+	let amount = "invalid";
+	let notified = 0;
+	let charged = 0;
+	const payment = defineDurableEffect({
+		name: "parsed",
+		...store.storage,
+		leaseMs: 100,
+		maximumIdempotencyAgeMs: 1000,
+		input: async (input: { amount: string }) => {
+			validations++;
+			const amount = Number(input.amount);
+			if (!(amount > 0)) throw new Error("Invalid amount");
+			return { amount };
+		},
+		handle: ({ input }) => {
+			charged += input.amount;
+			return { status: "succeeded", value: "receipt" };
+		},
+		reconcile: () => ({ status: "absent" }),
+	});
+	const machine = defineMachine({
+		name: "parsed",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id }: { tx: object; id: string }) => ({ id, status: "pending" }),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		onTransitionSuccess: () => {
+			notified++;
+		},
+		events: {
+			finish: {
+				from: ["pending"],
+				to: "done",
+				effects: [{ effect: payment, input: ({ id }) => ({ id, snapshot: { amount } }) }],
+			},
+		},
+	});
+	await expect(
+		machine.send({ tx: {}, id: "operation", event: "finish", actor: { id: "caller" } }),
+	).rejects.toThrow("Invalid amount");
+	expect(store.rows.size).toBe(0);
+	expect(charged).toBe(0);
+	expect(notified).toBe(0);
+	amount = "60";
+	await machine.send({ tx: {}, id: "operation", event: "finish", actor: { id: "caller" } });
+	expect(store.rows.get("operation")?.snapshot).toEqual({ amount: 60 });
+	expect(charged).toBe(0);
+	expect(validations).toBe(2);
+	await payment.send({ id: "operation", machine });
+	await payment.send({ id: "operation", machine });
+	expect(charged).toBe(60);
+	expect(validations).toBe(2);
+	await expect(payment.send({ id: "direct", input: { amount: "invalid" } })).rejects.toThrow(
+		"Invalid amount",
+	);
+	expect(charged).toBe(60);
 });

@@ -17,7 +17,13 @@ test("lock must return the requested identity", async () => {
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		lock: (_tx: Parameters<typeof data.lock>[0], _id: string) => ({
+		lock: ({
+			tx: _tx,
+			id: _id,
+		}: {
+			tx: Parameters<typeof data.lock>[0]["tx"];
+			id: string;
+		}) => ({
 			id: "other",
 			status: "pending" as string,
 		}),
@@ -25,7 +31,7 @@ test("lock must return the requested identity", async () => {
 		events: { approve: { from: ["pending"], to: "approved" } },
 	});
 	await expect(
-		data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+		data.transaction((tx) => machine.send({ tx: tx, id: "request", event: "approve", actor })),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(data.get("request")?.status).toBe("pending");
 });
@@ -41,7 +47,7 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			input: { parse: (value: typeof input) => value },
 			events: {
 				approve: {
@@ -57,7 +63,7 @@ describe("persistent transitions", () => {
 			},
 		});
 		const result = await data.transaction((tx) =>
-			machine.send(tx, { id: "request", event: "approve", actor, input }),
+			machine.send({ tx: tx, id: "request", event: "approve", actor, input }),
 		);
 		expect(result).toEqual({
 			id: "request",
@@ -77,11 +83,13 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		const send = () =>
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor }));
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			);
 		await send();
 		await expect(send()).rejects.toMatchObject({ code: "STATE" });
 		expect(data.get("request")?.status).toBe("approved");
@@ -95,15 +103,19 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved", "rejected"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			events: {
 				approve: { from: ["pending"], to: "approved" },
 				reject: { from: ["pending"], to: "rejected" },
 			},
 		});
 		const results = await Promise.allSettled([
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "reject", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "reject", actor }),
+			),
 		]);
 		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
 		expect(data.get("request")?.status).toBe("approved");
@@ -118,7 +130,7 @@ describe("persistent transitions", () => {
 			states: ["pending", "approved"],
 			lock: data.lock,
 			save: async ({ tx, id, row, from, to, patch }) => {
-				const saved = await data.save(tx, id, row, from, to, patch);
+				const saved = await data.save({ tx, id, row, from, to, patch });
 				expect(saved?.status).toBe("approved");
 				throw new Error("Related write failed");
 			},
@@ -130,7 +142,9 @@ describe("persistent transitions", () => {
 			},
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toThrow("Related write failed");
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -152,7 +166,9 @@ describe("persistent transitions", () => {
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -165,7 +181,7 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			input: {
 				"~standard": {
 					version: 1 as const,
@@ -186,12 +202,12 @@ describe("persistent transitions", () => {
 		});
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor, input: 3 }),
+				machine.send({ tx: tx, id: "request", event: "approve", actor, input: 3 }),
 			),
 		).rejects.toMatchObject({ code: "INPUT" });
 		expect(data.get("request")?.status).toBe("pending");
 		await data.transaction((tx) =>
-			machine.send(tx, { id: "request", event: "approve", actor, input: "reviewer" }),
+			machine.send({ tx: tx, id: "request", event: "approve", actor, input: "reviewer" }),
 		);
 		expect(data.get("request")?.reviewedBy).toBe("REVIEWER");
 	});
@@ -204,9 +220,9 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			authorize: ({ tx, id }) => {
-				expect(data.lock(tx, id)).toBeDefined();
+				expect(data.lock({ tx, id })).toBeDefined();
 			},
 			events: {
 				approve: {
@@ -219,7 +235,9 @@ describe("persistent transitions", () => {
 			},
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toThrow("Banned");
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -236,7 +254,9 @@ describe("persistent transitions", () => {
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 
@@ -249,11 +269,13 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			events: { approve: { from: ["pending"], to: "approved", patch: () => patch } },
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ code: "PATCH" });
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -266,7 +288,7 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			input: {
 				parse: (value: unknown) => {
 					if (typeof value !== "string") throw new TypeError("Expected string");
@@ -277,7 +299,7 @@ describe("persistent transitions", () => {
 		});
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, { id: "request", event: "approve", actor, input: 3 }),
+				machine.send({ tx: tx, id: "request", event: "approve", actor, input: 3 }),
 			),
 		).rejects.toThrow("Expected string");
 		expect(data.get("request")?.status).toBe("pending");
@@ -292,7 +314,8 @@ describe("persistent transitions", () => {
 				state: "status",
 				states: ["pending", "approved"],
 				lock: data.lock,
-				save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+				save: ({ tx, id, row, from, to, patch }) =>
+					data.save({ tx, id, row, from, to, patch }),
 				input: { type: "object" },
 				events: { approve: { from: ["pending"], to: "approved" } },
 			}),
@@ -312,7 +335,7 @@ describe("persistent transitions", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			events: { approve },
 		});
 		from[0] = "approved";
@@ -339,7 +362,7 @@ async function setupAudited() {
 		states: ["pending", "approved", "rejected"],
 		lock: data.lock,
 		save: async ({ tx, id, row, from, to, patch, event }) => {
-			const saved = await data.save(tx, id, row, from, to, patch);
+			const saved = await data.save({ tx, id, row, from, to, patch });
 			if (saved && event === "approve")
 				tx.connection.run("INSERT INTO related VALUES (?)", [saved.id]);
 			return saved;
@@ -369,13 +392,14 @@ describe("optional transactional auditing", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			audit: ({ tx, entry }: { tx: Transaction; entry: string }) =>
 				tx.connection.run("INSERT INTO audit VALUES (?)", [entry]),
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await data.transaction((tx) =>
-			machine.send(tx, {
+			machine.send({
+				tx: tx,
 				id: "request",
 				event: "approve",
 				actor,
@@ -391,7 +415,8 @@ describe("optional transactional auditing", () => {
 	test("persists an application-defined entry after related writes", async () => {
 		const { data, machine } = await setupAudited();
 		const updated = await data.transaction((tx) =>
-			machine.send(tx, {
+			machine.send({
+				tx: tx,
 				id: "request",
 				event: "approve",
 				actor,
@@ -415,7 +440,9 @@ describe("optional transactional auditing", () => {
 	});
 	test("an audited machine can execute an event without auditing", async () => {
 		const { data, machine } = await setupAudited();
-		await data.transaction((tx) => machine.send(tx, { id: "request", event: "reject", actor }));
+		await data.transaction((tx) =>
+			machine.send({ tx: tx, id: "request", event: "reject", actor }),
+		);
 		const entries = await data.transaction((tx) =>
 			tx.connection.query("SELECT * FROM audit").all(),
 		);
@@ -426,7 +453,8 @@ describe("optional transactional auditing", () => {
 		const { data, machine } = await setupAudited();
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -445,7 +473,8 @@ describe("optional transactional auditing", () => {
 		const { data, machine } = await setupAudited();
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -464,7 +493,8 @@ describe("optional transactional auditing", () => {
 		const { data, machine } = await setupAudited();
 		await expect(
 			data.transaction(async (tx) => {
-				await machine.send(tx, {
+				await machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -486,21 +516,20 @@ describe("optional transactional auditing", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
-		const send = machine.send as (
-			tx: Transaction,
-			command: {
-				id: string;
-				event: "approve";
-				actor: typeof actor;
-				auditEntry: () => unknown;
-			},
-		) => Promise<unknown>;
+		const send = machine.send as (command: {
+			tx: Transaction;
+			id: string;
+			event: "approve";
+			actor: typeof actor;
+			auditEntry: () => unknown;
+		}) => Promise<unknown>;
 		await expect(
 			data.transaction((tx) =>
-				send(tx, {
+				send({
+					tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -542,7 +571,7 @@ async function observedMachine(
 		save: async ({ tx, id, row, from, to, patch, event }) => {
 			const saved = options.pretendSave
 				? { ...row, ...patch, status: to }
-				: await data.save(tx, id, row, from, to, patch);
+				: await data.save({ tx, id, row, from, to, patch });
 			if (saved && event === "approve" && !options.omitRelated)
 				tx.connection.run("INSERT INTO related VALUES (?)", [saved.id]);
 			return saved;
@@ -631,7 +660,8 @@ describe("observed invariants and postconditions", () => {
 	test("fresh observations cover persistence, related writes, and audit", async () => {
 		const { data, machine } = await observedMachine();
 		const row = await data.transaction((tx) =>
-			machine.send(tx, {
+			machine.send({
+				tx: tx,
 				id: "request",
 				event: "approve",
 				actor,
@@ -647,7 +677,7 @@ describe("observed invariants and postconditions", () => {
 		await data.transaction((tx) => tx.connection.run("UPDATE requests SET count = -1"));
 		for (const event of ["approve", "edit"] as const) {
 			await expect(
-				data.transaction((tx) => machine.send(tx, { id: "request", event, actor })),
+				data.transaction((tx) => machine.send({ tx: tx, id: "request", event, actor })),
 			).rejects.toMatchObject({
 				code: "INVARIANT",
 				machine: "observed",
@@ -662,7 +692,8 @@ describe("observed invariants and postconditions", () => {
 		const { data, machine } = await observedMachine();
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -688,7 +719,8 @@ describe("observed invariants and postconditions", () => {
 		const { data, machine } = await observedMachine({ omitRelated: true });
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -709,7 +741,8 @@ describe("observed invariants and postconditions", () => {
 		const { data, machine } = await observedMachine({ corruptAudit: true });
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "request",
 					event: "approve",
 					actor,
@@ -722,7 +755,9 @@ describe("observed invariants and postconditions", () => {
 	test("postconditions reject a save result that was never persisted", async () => {
 		const { data, machine } = await observedMachine({ pretendSave: true });
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ rule: "admitted", phase: "after" });
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -732,7 +767,7 @@ describe("observed invariants and postconditions", () => {
 			const { data, machine } = await observedMachine({ readError: phase });
 			await expect(
 				data.transaction((tx) =>
-					machine.send(tx, { id: "request", event: "approve", actor }),
+					machine.send({ tx: tx, id: "request", event: "approve", actor }),
 				),
 			).rejects.toMatchObject({
 				code: "INVARIANT",
@@ -753,7 +788,9 @@ describe("observed invariants and postconditions", () => {
 			},
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ rule: "nonnegative", phase: "before", cause });
 	});
 	test.each([
@@ -773,7 +810,9 @@ describe("observed invariants and postconditions", () => {
 			predicate: invalid as unknown as (projection: Readonly<Projection>) => boolean,
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ code: "INVARIANT", rule: "nonnegative", phase: "before" });
 		expect(data.get("request")?.status).toBe("pending");
 	});
@@ -784,7 +823,8 @@ describe("optional lifecycle creation", () => {
 		const { data, machine } = await observedMachine();
 		expect(machine.graph.next(null, "create")).toBe("pending");
 		const created = await data.transaction((tx) =>
-			machine.send(tx, {
+			machine.send({
+				tx: tx,
 				id: "new",
 				event: "create",
 				actor,
@@ -797,21 +837,25 @@ describe("optional lifecycle creation", () => {
 	test("normal events on absence remain NOT_FOUND", async () => {
 		const { data, machine } = await observedMachine();
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "missing", event: "approve", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "missing", event: "approve", actor }),
+			),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
 	test("creation against an existing identity conflicts", async () => {
 		const { data, machine } = await observedMachine();
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "create", actor })),
+			data.transaction((tx) =>
+				machine.send({ tx: tx, id: "request", event: "create", actor }),
+			),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(data.get("request")?.status).toBe("pending");
 	});
 	test("queued duplicate creation submissions cannot both commit", async () => {
 		const { data, machine } = await observedMachine();
 		const results = await Promise.allSettled([
-			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
-			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "new", event: "create", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "new", event: "create", actor })),
 		]);
 		expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
 		expect(results.find((result) => result.status === "rejected")).toMatchObject({
@@ -822,14 +866,14 @@ describe("optional lifecycle creation", () => {
 	test("a missing insert result reports a conflict", async () => {
 		const { data, machine } = await observedMachine({ createConflict: true });
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "new", event: "create", actor })),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(data.get("new")).toBeUndefined();
 	});
 	test("creation cannot substitute another identity", async () => {
 		const { data, machine } = await observedMachine({ badCreate: true });
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "new", event: "create", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "new", event: "create", actor })),
 		).rejects.toMatchObject({ code: "CONFLICT" });
 		expect(data.get("different")).toBeUndefined();
 	});
@@ -837,7 +881,8 @@ describe("optional lifecycle creation", () => {
 		const { data, machine } = await observedMachine({ creationFails: true });
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
+				machine.send({
+					tx: tx,
 					id: "new",
 					event: "create",
 					actor,
@@ -872,7 +917,7 @@ describe("checked configuration boundaries", () => {
 				to,
 				patch,
 			}: SaveContext<Row, Transaction, string, string>) =>
-				data.save(tx, id, row, from, to, patch),
+				data.save({ tx, id, row, from, to, patch }),
 			events: { edit: { from: ["pending"], to: "pending" } },
 		};
 		const unsafe = defineMachine as unknown as (value: unknown) => unknown;
@@ -914,13 +959,13 @@ describe("checked configuration boundaries", () => {
 			state: "status",
 			states: ["pending"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			observe: () => undefined as unknown as { summary: { valid: boolean } },
 			invariants: { valid: (value) => value.summary.valid },
 			events: { edit: { from: ["pending"], to: "pending" } },
 		});
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "request", event: "edit", actor })),
 		).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "before" });
 	});
 	test("event checks reject asynchronous returns and predicate exceptions", async () => {
@@ -937,7 +982,8 @@ describe("checked configuration boundaries", () => {
 				state: "status",
 				states: ["pending", "approved"],
 				lock: data.lock,
-				save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+				save: ({ tx, id, row, from, to, patch }) =>
+					data.save({ tx, id, row, from, to, patch }),
 				observe: () => true,
 				events: {
 					approve: {
@@ -949,7 +995,7 @@ describe("checked configuration boundaries", () => {
 			});
 			await expect(
 				data.transaction((tx) =>
-					machine.send(tx, { id: "request", event: "approve", actor }),
+					machine.send({ tx: tx, id: "request", event: "approve", actor }),
 				),
 			).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "after" });
 			expect(data.get("request")?.status).toBe("pending");
@@ -963,14 +1009,14 @@ describe("checked configuration boundaries", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			observe: () => {
 				throw new Error("Read failed");
 			},
 			events: { approve: { from: ["pending"], to: "approved" } },
 		});
 		await data.transaction((tx) =>
-			machine.send(tx, { id: "request", event: "approve", actor }),
+			machine.send({ tx: tx, id: "request", event: "approve", actor }),
 		);
 		expect(data.get("request")?.status).toBe("approved");
 	});
@@ -982,7 +1028,7 @@ describe("checked configuration boundaries", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			observe: ({ tx, id, event }) => {
 				if (event === "edit") throw new Error("Unnecessary observation");
 				const row = tx.connection
@@ -1005,10 +1051,12 @@ describe("checked configuration boundaries", () => {
 				},
 			},
 		});
-		await data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor }));
+		await data.transaction((tx) =>
+			machine.send({ tx: tx, id: "request", event: "edit", actor }),
+		);
 		expect(data.get("request")?.status).toBe("pending");
 		await data.transaction((tx) =>
-			machine.send(tx, { id: "request", event: "approve", actor }),
+			machine.send({ tx: tx, id: "request", event: "approve", actor }),
 		);
 		expect(data.get("request")?.status).toBe("approved");
 	});
@@ -1020,7 +1068,7 @@ describe("checked configuration boundaries", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			observe: () => {
 				throw new Error("Unnecessary observation");
 			},
@@ -1028,7 +1076,7 @@ describe("checked configuration boundaries", () => {
 			events: { approve: { from: ["pending"], to: "approved", ensures: {} } },
 		});
 		await data.transaction((tx) =>
-			machine.send(tx, { id: "request", event: "approve", actor }),
+			machine.send({ tx: tx, id: "request", event: "approve", actor }),
 		);
 		expect(data.get("request")?.status).toBe("approved");
 	});
@@ -1036,12 +1084,7 @@ describe("checked configuration boundaries", () => {
 		const { data, machine } = await observedMachine();
 		await expect(
 			data.transaction((tx) =>
-				machine.send(tx, {
-					id: "request",
-					event: "edit",
-					actor,
-					input: -1,
-				}),
+				machine.send({ tx: tx, id: "request", event: "edit", actor, input: -1 }),
 			),
 		).rejects.toMatchObject({ code: "INVARIANT", rule: "nonnegative", phase: "after" });
 		expect(data.get("request")?.count).toBe(0);
@@ -1056,7 +1099,7 @@ describe("checked configuration boundaries", () => {
 			state: "status",
 			states: ["pending"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			observe: () => ({}),
 			invariants,
 			events: { edit: { from: ["pending"], to: "pending", ensures } },
@@ -1064,7 +1107,7 @@ describe("checked configuration boundaries", () => {
 		invariants.valid = () => true;
 		ensures.valid = () => true;
 		await expect(
-			data.transaction((tx) => machine.send(tx, { id: "request", event: "edit", actor })),
+			data.transaction((tx) => machine.send({ tx: tx, id: "request", event: "edit", actor })),
 		).rejects.toMatchObject({ rule: "valid", phase: "before" });
 	});
 });
@@ -1078,7 +1121,14 @@ test("authorization precedes observation and initial checks precede guards", asy
 		states: ["pending"] as const,
 		lock: data.lock,
 		save: (context: SaveContext<Row, Transaction, string, "pending">) =>
-			data.save(context.tx, context.id, context.row, context.from, context.to, context.patch),
+			data.save({
+				tx: context.tx,
+				id: context.id,
+				row: context.row,
+				from: context.from,
+				to: context.to,
+				patch: context.patch,
+			}),
 	} as const;
 	const unauthorized = defineMachine({
 		...base,
@@ -1092,7 +1142,9 @@ test("authorization precedes observation and initial checks precede guards", asy
 		events: { edit: { from: ["pending"], to: "pending" } },
 	});
 	await expect(
-		data.transaction((tx) => unauthorized.send(tx, { id: "request", event: "edit", actor })),
+		data.transaction((tx) =>
+			unauthorized.send({ tx: tx, id: "request", event: "edit", actor }),
+		),
 	).rejects.toThrow("Forbidden");
 	const invalid = defineMachine({
 		...base,
@@ -1104,7 +1156,7 @@ test("authorization precedes observation and initial checks precede guards", asy
 		events: { edit: { from: ["pending"], to: "pending" } },
 	});
 	await expect(
-		data.transaction((tx) => invalid.send(tx, { id: "request", event: "edit", actor })),
+		data.transaction((tx) => invalid.send({ tx: tx, id: "request", event: "edit", actor })),
 	).rejects.toMatchObject({ code: "INVARIANT", rule: "valid", phase: "before" });
 });
 
@@ -1188,32 +1240,20 @@ describe("named queries", () => {
 	test("one query-only machine supports distinct inputs, scopes, and results", async () => {
 		const { data, machine } = await queryFixture();
 		const rows = await data.transaction((tx) =>
-			machine.query(tx, {
-				query: "list",
-				input: { limit: 10 },
-				actor: { id: "alice" },
-			}),
+			machine.query({ tx: tx, query: "list", input: { limit: 10 }, actor: { id: "alice" } }),
 		);
 		expect(rows.map((row) => row.id)).toEqual(["request", "visible"]);
 		const missing = await data.transaction((tx) =>
-			machine.query(tx, {
-				query: "find",
-				input: "premium",
-				actor: { id: "alice" },
-			}),
+			machine.query({ tx: tx, query: "find", input: "premium", actor: { id: "alice" } }),
 		);
 		expect(missing).toBeUndefined();
 		const found = await data.transaction((tx) =>
-			machine.query(tx, {
-				query: "find",
-				input: "other",
-				actor: { id: "bob" },
-			}),
+			machine.query({ tx: tx, query: "find", input: "other", actor: { id: "bob" } }),
 		);
 		expect(found?.id).toBe("other");
-		expect(await data.transaction((tx) => machine.query(tx, { query: "public", actor }))).toBe(
-			4,
-		);
+		expect(
+			await data.transaction((tx) => machine.query({ tx: tx, query: "public", actor })),
+		).toBe(4);
 		expect(Object.hasOwn(machine, "send")).toBe(false);
 		expect(Object.hasOwn(machine, "graph")).toBe(false);
 	});
@@ -1221,8 +1261,18 @@ describe("named queries", () => {
 		const { data, machine } = await queryFixture();
 		const [alice, bob] = await data.transaction((tx) =>
 			Promise.all([
-				machine.query(tx, { query: "list", input: { limit: 10 }, actor: { id: "alice" } }),
-				machine.query(tx, { query: "list", input: { limit: 10 }, actor: { id: "bob" } }),
+				machine.query({
+					tx: tx,
+					query: "list",
+					input: { limit: 10 },
+					actor: { id: "alice" },
+				}),
+				machine.query({
+					tx: tx,
+					query: "list",
+					input: { limit: 10 },
+					actor: { id: "bob" },
+				}),
 			]),
 		);
 		expect(alice.map((row) => row.reviewedBy)).toEqual(["alice", "alice"]);
@@ -1236,11 +1286,7 @@ describe("named queries", () => {
 			]),
 		);
 		const found = await data.transaction((tx) =>
-			machine.query(tx, {
-				query: "find",
-				input: "premium",
-				actor: { id: "alice" },
-			}),
+			machine.query({ tx: tx, query: "find", input: "premium", actor: { id: "alice" } }),
 		);
 		expect(found?.count).toBe(5);
 		await data.transaction((tx) =>
@@ -1248,7 +1294,8 @@ describe("named queries", () => {
 		);
 		await expect(
 			data.transaction((tx) =>
-				machine.query(tx, {
+				machine.query({
+					tx: tx,
 					query: "list",
 					input: { limit: 10 },
 					actor: { id: "alice" },
@@ -1260,7 +1307,8 @@ describe("named queries", () => {
 		const { data, machine } = await queryFixture();
 		await expect(
 			data.transaction((tx) =>
-				machine.query(tx, {
+				machine.query({
+					tx: tx,
 					query: "list",
 					input: { limit: 0 },
 					actor: { id: "denied" },
@@ -1273,7 +1321,8 @@ describe("named queries", () => {
 		await expect(
 			data.transaction(async (tx) => {
 				tx.connection.run("UPDATE requests SET count = 100 WHERE id = ?", ["request"]);
-				await machine.query(tx, {
+				await machine.query({
+					tx: tx,
 					query: "list",
 					input: { limit: 1 },
 					actor: { id: "denied" },
@@ -1290,7 +1339,7 @@ describe("named queries", () => {
 			state: "status",
 			states: ["pending", "approved"],
 			lock: data.lock,
-			save: ({ tx, id, row, from, to, patch }) => data.save(tx, id, row, from, to, patch),
+			save: ({ tx, id, row, from, to, patch }) => data.save({ tx, id, row, from, to, patch }),
 			input: (_input: boolean) => {
 				throw new Error("Mutation input used");
 			},
@@ -1319,7 +1368,7 @@ describe("named queries", () => {
 			},
 		});
 		const row = await data.transaction((tx) =>
-			machine.query(tx, { query: "approve", input: "request", actor }),
+			machine.query({ tx: tx, query: "approve", input: "request", actor }),
 		);
 		expect(row?.status).toBe("pending");
 	});
@@ -1364,7 +1413,7 @@ describe("named queries", () => {
 		const actorReference = actor;
 		const rows = await data.transaction((tx) => {
 			nativeTx = tx;
-			return machine.query(tx, { query: "find", input, actor });
+			return machine.query({ tx: tx, query: "find", input, actor });
 		});
 		expect(rows).toBe(result);
 	});
@@ -1398,7 +1447,7 @@ describe("named queries", () => {
 		expect(
 			(
 				await data.transaction((tx) =>
-					machine.query(tx, { query: "find", input: "request", actor }),
+					machine.query({ tx: tx, query: "find", input: "request", actor }),
 				)
 			)?.id,
 		).toBe("request");
@@ -1425,7 +1474,7 @@ describe("named queries", () => {
 			},
 		});
 		await expect(
-			data.transaction((tx) => machine.query(tx, { query: "find", actor })),
+			data.transaction((tx) => machine.query({ tx: tx, query: "find", actor })),
 		).rejects.toMatchObject({
 			code: "INVARIANT",
 			machine: "invalid-query-check",
@@ -1456,7 +1505,7 @@ describe("named queries", () => {
 		await expect(
 			data.transaction(async (tx) => {
 				tx.connection.run("UPDATE requests SET count = 9");
-				await machine.query(tx, { query: "find", actor });
+				await machine.query({ tx: tx, query: "find", actor });
 			}),
 		).rejects.toMatchObject({ code: "INVARIANT", query: "find", rule: "valid", cause });
 		expect(data.get("request")?.count).toBe(0);
@@ -1480,7 +1529,7 @@ describe("named queries", () => {
 			},
 		});
 		await expect(
-			data.transaction((tx) => machine.query(tx, { query: "find", actor })),
+			data.transaction((tx) => machine.query({ tx: tx, query: "find", actor })),
 		).rejects.toBe(cause);
 	});
 	test("query input parser methods retain their schema receiver", async () => {
@@ -1506,7 +1555,7 @@ describe("named queries", () => {
 		expect(
 			(
 				await data.transaction((tx) =>
-					machine.query(tx, { query: "find", actor, input: "uest" }),
+					machine.query({ tx: tx, query: "find", actor, input: "uest" }),
 				)
 			)?.id,
 		).toBe("request");
@@ -1541,16 +1590,17 @@ describe("named queries", () => {
 	});
 	test("unknown query names and invalid actors fail closed", async () => {
 		const { data, machine } = await queryFixture();
-		const unsafe = machine.query as unknown as (
-			tx: Transaction,
-			command: unknown,
-		) => Promise<unknown>;
+		const unsafe = machine.query as unknown as (command: {
+			tx: Transaction;
+			query: string;
+			actor: unknown;
+		}) => Promise<unknown>;
 		await expect(
-			data.transaction((tx) => unsafe(tx, { query: "unknown", actor })),
+			data.transaction((tx) => unsafe({ tx, query: "unknown", actor })),
 		).rejects.toMatchObject({ code: "STATE" });
 		for (const invalidActor of [undefined, { id: "" }, { id: 1 }])
 			await expect(
-				data.transaction((tx) => unsafe(tx, { query: "public", actor: invalidActor })),
+				data.transaction((tx) => unsafe({ tx, query: "public", actor: invalidActor })),
 			).rejects.toMatchObject({ code: "INPUT" });
 	});
 	test("query metadata survives later edits to definition objects", async () => {
@@ -1560,8 +1610,8 @@ describe("named queries", () => {
 		const machine = defineMachine({ name: "snapshot-query", queries: { find: read } });
 		read.read = () => "wrong";
 		ensures.present = () => false;
-		expect(await data.transaction((tx) => machine.query(tx, { query: "find", actor }))).toBe(
-			"request",
-		);
+		expect(
+			await data.transaction((tx) => machine.query({ tx: tx, query: "find", actor })),
+		).toBe("request");
 	});
 });

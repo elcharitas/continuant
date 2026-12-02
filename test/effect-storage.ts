@@ -28,7 +28,7 @@ export function effectStorage<Tx, Snapshot, Result>(
 			try {
 				await transaction(
 					async (tx) => {
-						await apply?.(tx);
+						await apply?.({ tx });
 					},
 					() => {
 						if (rows.get(id) !== previous) throw stale;
@@ -59,13 +59,14 @@ export function effectExecutor<Snapshot, Result, Tx>(
 	const protocol = effect[effectProtocol];
 	return Object.freeze({
 		name: effect.name,
+		send: effect.send,
 		[effectProtocol]: {
 			...protocol,
 			run: (id: string) =>
 				protocol.run(
 					id,
 					handoff
-						? async (tx, operation, outcome) => {
+						? async ({ tx, operation, outcome }) => {
 								await handoff({ tx, operation, outcome });
 							}
 						: undefined,

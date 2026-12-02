@@ -17,7 +17,7 @@ const reviews = defineMachine({
   key: "id",
   state: "status",
   states: ["pending", "approved"],
-  lock: (tx: typeof rows, id: string) => tx.get(id),
+  lock: ({ tx, id }: { tx: typeof rows; id: string }) => tx.get(id),
   save: ({ tx, id, from, to }) => {
     if (tx.get(id)?.status !== from) return;
     const row = { id, status: to };
@@ -27,7 +27,7 @@ const reviews = defineMachine({
   events: { approve: { from: ["pending"], to: "approved" } },
 });
 
-const row = await reviews.send(rows, {
+const row = await reviews.send({ tx: rows,
   id: "42", event: "approve", actor: { id: "reviewer" },
 });
 // row.status is inferred as "approved".

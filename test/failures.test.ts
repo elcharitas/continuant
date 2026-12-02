@@ -54,12 +54,13 @@ for (const creation of [false, true]) {
 					states: ["pending", "approved"],
 					input: (input: { count: number }) => step("parse", () => input),
 					scope: () => step("scope", () => {}),
-					lock: (tx: Transaction, id: string) => step("lock", () => data.lock(tx, id)),
+					lock: ({ tx, id }: { tx: Transaction; id: string }) =>
+						step("lock", () => data.lock({ tx, id })),
 					authorize: () => step("authorize", () => {}),
 					guard: () => step("guard", () => {}),
 					save: async ({ tx, id, row, from, to, patch }) => {
 						const saved = await step("save", () =>
-							data.save(tx, id, row, from, to, patch),
+							data.save({ tx, id, row, from, to, patch }),
 						);
 						await step("related", () => {
 							tx.connection.run("INSERT INTO log VALUES ('related')");
@@ -73,7 +74,7 @@ for (const creation of [false, true]) {
 								to,
 								input.count,
 							]);
-							return data.lock(tx, id);
+							return data.lock({ tx, id });
 						});
 						await step("related", () => {
 							tx.connection.run("INSERT INTO log VALUES ('related')");
@@ -84,7 +85,7 @@ for (const creation of [false, true]) {
 						const phase = observations++ === 0 ? "before" : "after";
 						return step(`observe-${phase}`, () => ({
 							phase,
-							count: data.lock(tx, id)?.count ?? 0,
+							count: data.lock({ tx, id })?.count ?? 0,
 						}));
 					},
 					invariants: {
@@ -120,7 +121,8 @@ for (const creation of [false, true]) {
 				let rejected: unknown;
 				try {
 					await data.transaction((tx) =>
-						machine.send(tx, {
+						machine.send({
+							tx: tx,
 							id: creation ? "new" : "request",
 							event: "approve",
 							actor: { id: "reviewer" },
@@ -193,7 +195,7 @@ for (const asynchronous of [false, true]) {
 			let rejected: unknown;
 			try {
 				await data.transaction((tx) =>
-					query.query(tx, { query: "find", actor: { id: "reader" }, input: "x" }),
+					query.query({ tx: tx, query: "find", actor: { id: "reader" }, input: "x" }),
 				);
 			} catch (caught) {
 				rejected = caught;

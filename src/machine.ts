@@ -2,7 +2,8 @@ import {
 	type BoundEffects,
 	type EffectBinding,
 	type EffectDeclarations,
-	type EffectDispatchResult,
+	type EffectHandoffContext,
+	type EffectNames,
 	effectProtocol,
 	machineProtocol,
 	type RuntimeEffectBinding,
@@ -264,36 +265,30 @@ export type SaveContext<
 };
 
 /**
- * Successful transition context with a reusable effect dispatcher.
- * Called outside active lifecycles after enclosing machines succeed.
- * Apply application storage rules before calling or deferring dispatch.
- * Continuant neither commits tx nor schedules background work.
+ * Saved transition facts and requested effect names, without tx.
+ * Machine success does not establish commit of the caller's transaction.
  */
-export type TransitionSuccessContext<Row, Input, Tx, Id, State extends string> = Context<
+export type TransitionSuccessContext<
 	Row,
 	Input,
-	Tx,
 	Id,
-	State,
-	State | null
-> & {
-	/**
-	 * Execute prepared effects sequentially outside machine lifecycles.
-	 * Can be retained and called again to recover or read settled work.
-	 * Storage errors reject; provider uncertainty returns a status.
-	 */
-	readonly dispatch: () => Promise<readonly EffectDispatchResult[]>;
+	State extends string,
+	Effects extends string = string,
+> = Omit<Context<Row, Input, never, Id, State, State | null>, "tx"> & {
+	readonly effects: readonly Effects[];
 };
 
-type DispatchRequirement<Events extends PropertyKey, Row, Input, Tx, Id, State extends string> =
+type DispatchRequirement<
+	Events extends PropertyKey,
+	Row,
+	Input,
+	Id,
+	State extends string,
+	Effects extends string,
+> =
 	| {
-			/**
-			 * Success hook outside active machine lifecycles.
-			 * Apply application storage rules before calling or deferring dispatch.
-			 * @param context Saved transition facts and reusable effect dispatcher.
-			 */
 			readonly onTransitionSuccess: (
-				context: TransitionSuccessContext<Row, Input, Tx, Id, State>,
+				context: TransitionSuccessContext<Row, Input, Id, State, Effects>,
 			) => Awaitable<unknown>;
 	  }
 	| { readonly events: { [Event in Events]: { readonly effects?: never } } };
@@ -565,7 +560,15 @@ export type Rule<
  * Idempotent events require a nonempty idempotencyKey.
  * auditEntry requires a machine audit hook; its output is application-defined.
  */
-export type Command<Event extends string, Input, Id, AuditEntryContext = never, Entry = never> = {
+export type Command<
+	Event extends string,
+	Input,
+	Id,
+	AuditEntryContext = never,
+	Entry = never,
+	Tx = unknown,
+> = {
+	readonly tx: Tx;
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -669,7 +672,8 @@ export type QueryEnsuresContext<Input, Access, Result> = {
 /**
  * Named read request with actor and schema input, when required.
  */
-export type QueryCommand<Name extends string, Input = undefined> = {
+export type QueryCommand<Name extends string, Input = undefined, Tx = unknown> = {
+	readonly tx: Tx;
 	/**
 	 * Name of the query to authorize, read, and check.
 	 */
@@ -827,12 +831,14 @@ type QueryMachine<
 	/**
 	 * Parse, authorize, read, and check a named query using the supplied tx.
 	 * Returns the read result after all synchronous postconditions pass.
-	 * @param tx Caller-owned storage context for the query.
-	 * @param command Query name, actor, and raw input.
+	 * @param command Storage context, query name, actor, and raw input.
 	 */
 	readonly query: <K extends Extract<keyof Results, string>>(
-		tx: QueryTx<Tx, Authorizers[K], Readers[K]>,
-		command: QueryCommand<K, NoInfer<QueryInput<Schemas[K]>>>,
+		command: QueryCommand<
+			K,
+			NoInfer<QueryInput<Schemas[K]>>,
+			QueryTx<Tx, Authorizers[K], Readers[K]>
+		>,
 	) => Promise<Awaited<Results[K]>>;
 };
 
@@ -902,21 +908,24 @@ type RoutedCommand<
 	Entry,
 	Policies,
 > = {
-	[Event in Extract<keyof From & keyof To, string>]: Command<
-		Event,
-		InputOf<Schema>,
-		Id,
-		PersistedContext<
-			Result<Row, StateKey, To[Event]>,
-			OutputOf<Schema>,
-			Tx,
+	[Event in Extract<keyof From & keyof To, string>]: Omit<
+		Command<
+			Event,
+			InputOf<Schema>,
 			Id,
-			State,
-			From[Event][number]
-		> & { readonly event: Event; readonly to: To[Event] },
-		NoInfer<Entry>
-	> &
-		IdempotencyCommand<Event, Policies>;
+			PersistedContext<
+				Result<Row, StateKey, To[Event]>,
+				OutputOf<Schema>,
+				Tx,
+				Id,
+				State,
+				From[Event][number]
+			> & { readonly event: Event; readonly to: To[Event] },
+			NoInfer<Entry>
+		> &
+			IdempotencyCommand<Event, Policies>,
+		"tx"
+	>;
 }[Extract<keyof From & keyof To, string>];
 
 // Infer transition literals before typing their callbacks.
@@ -970,7 +979,7 @@ type EventRule<
 	) => Awaitable<void>;
 	/**
 	 * Prepare durable work using the saved row before final checks.
-	 * Requires onTransitionSuccess to dispatch or retain the work.
+	 * Requires onTransitionSuccess to report the requested effect names.
 	 */
 	readonly effects?: Rule<
 		Row,
@@ -1050,10 +1059,9 @@ type Definition<
 	/**
 	 * Load and coordinate access to the entity through the supplied tx.
 	 * Return undefined when absent; storage isolation is application-owned.
-	 * @param tx Caller-owned transaction or storage context.
-	 * @param id Entity identity to load and coordinate.
+	 * @param context Caller-owned storage context and entity identity.
 	 */
-	readonly lock: (tx: Tx, id: Id) => Awaitable<Row | undefined>;
+	readonly lock: (context: { readonly tx: Tx; readonly id: Id }) => Awaitable<Row | undefined>;
 	/**
 	 * Conditionally persist the destination and all related business writes.
 	 * Return the saved row or undefined on conflict.
@@ -1248,12 +1256,18 @@ type Definition<
 	readonly audit?: (context: AuditContext<Tx, Entry>) => Awaitable<unknown>;
 	/**
 	 * Runs outside the lifecycle after enclosing transitions succeed.
-	 * Use application storage rules to call or defer dispatch.
+	 * Use saved facts and effect names to arrange execution after commit.
 	 * Hook errors propagate; Continuant does not commit or roll back tx.
-	 * @param context Saved transition facts and reusable effect dispatcher.
+	 * @param context Saved transition facts and requested effect names, without tx.
 	 */
 	readonly onTransitionSuccess?: (
-		context: TransitionSuccessContext<NoInfer<Row>, OutputOf<Schema>, Tx, Id, State>,
+		context: TransitionSuccessContext<
+			NoInfer<Row>,
+			OutputOf<Schema>,
+			Id,
+			State,
+			EffectNames<NoInfer<Effects>>
+		>,
 	) => Awaitable<unknown>;
 };
 
@@ -1288,6 +1302,11 @@ export type Machine<
 	Policies extends Record<string, unknown> = Record<never, never>,
 > = {
 	readonly [machineProtocol]: {
+		readonly resolveEffect: (context: { effect: string; route: string }) => {
+			readonly apply?: (
+				context: import("./effect-protocol.js").EffectHandoffContext<Tx, unknown, unknown>,
+			) => Promise<void>;
+		};
 		readonly command?: RoutedCommand<
 			Tx,
 			Id,
@@ -1324,11 +1343,9 @@ export type Machine<
 	 * Execute the command using caller-owned tx and return its saved row.
 	 * Rejects on failed requirements. The caller owns storage consistency.
 	 * Database transactions must roll back failures and await commit.
-	 * @param tx Caller-owned transaction or storage context.
-	 * @param command Entity, event, actor, input, and optional audit builder.
+	 * @param command Storage context, entity, event, actor, input, and audit builder.
 	 */
 	readonly send: <E extends Extract<keyof From & keyof To, string>>(
-		tx: Tx,
 		command: Command<
 			E,
 			InputOf<Schema>,
@@ -1344,7 +1361,8 @@ export type Machine<
 				readonly event: E;
 				readonly to: To[E];
 			},
-			NoInfer<Entry>
+			NoInfer<Entry>,
+			Tx
 		> &
 			IdempotencyCommand<NoInfer<E>, Policies>,
 	) => Promise<Result<Row, StateKey, To[E]>>;
@@ -1434,7 +1452,8 @@ function compileQueries(name: string, definitions: unknown) {
 			});
 		}
 	}
-	return async (tx: unknown, command: QueryCommand<string, unknown>): Promise<unknown> => {
+	return async (command: QueryCommand<string, unknown>): Promise<unknown> => {
+		const { tx } = command;
 		return machineLifecycle(async () => {
 			const query = queries.get(command.query);
 			if (!query) throw new ContinuantError("STATE", "Unknown query");
@@ -1489,7 +1508,7 @@ function compileQueries(name: string, definitions: unknown) {
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  * @param definition Machine rules, callback contracts, and storage hooks.
@@ -1507,7 +1526,7 @@ export function defineMachine<
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  * @param definition Machine rules, callback contracts, and storage hooks.
@@ -1564,16 +1583,16 @@ export function defineMachine<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
 			OutputOf<Schema>,
-			Tx,
 			Id,
-			States[number]
+			States[number],
+			EffectNames<NoInfer<Effects>>
 		>,
 ): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  * @param definition Machine rules, callback contracts, and storage hooks.
@@ -1628,16 +1647,16 @@ export function defineMachine<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
 			OutputOf<Schema>,
-			Tx,
 			Id,
-			States[number]
+			States[number],
+			EffectNames<NoInfer<Effects>>
 		>,
 ): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  * @param definition Machine rules, callback contracts, and storage hooks.
@@ -1694,16 +1713,16 @@ export function defineMachine<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
 			OutputOf<Schema>,
-			Tx,
 			Id,
-			States[number]
+			States[number],
+			EffectNames<NoInfer<Effects>>
 		>,
 ): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  * @param definition Machine rules, callback contracts, and storage hooks.
@@ -1758,16 +1777,16 @@ export function defineMachine<
 			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
 			Row,
 			OutputOf<Schema>,
-			Tx,
 			Id,
-			States[number]
+			States[number],
+			EffectNames<NoInfer<Effects>>
 		>,
 ): Machine<Tx, Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
 	QueryMachine<Tx, Schemas, Authorizers, Readers, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
  * send validates, coordinates, authorizes, checks, and persists using tx.
- * The application owns rollback and storage readiness before dispatch.
+ * The application owns rollback, commit, and execution scheduling.
  * No transaction is started or committed by Continuant.
  * Query-only definitions expose query without transition writers.
  */
@@ -2083,17 +2102,7 @@ export function defineMachine<
 			throw new ContinuantError("STATE", "Event is not allowed from the current state");
 		return destination;
 	}
-	async function prepareEffects(
-		rule: RuntimeRule,
-		context: RuntimeContext,
-		pending: {
-			effect: EffectBinding<RuntimeContext, Tx>["effect"];
-			id: string;
-			route: string;
-			onResult: RuntimeEffectBinding<RuntimeContext, Tx>["onResult"];
-		}[],
-		replay = false,
-	) {
+	async function prepareEffects(rule: RuntimeRule, context: RuntimeContext, replay = false) {
 		for (const [index, binding] of (rule.effects ?? []).entries()) {
 			const built = await binding.input(context as never);
 			const input = { id: built.id, snapshot: built.snapshot };
@@ -2104,17 +2113,15 @@ export function defineMachine<
 				binding.onResult?.machine?.name ?? name,
 				!!binding.onResult,
 			]);
-			await binding.effect[effectProtocol].prepare(context.tx, input as never, replay, route);
-			pending.push({
-				effect: binding.effect,
-				id: input.id,
+			await binding.effect[effectProtocol].prepare({
+				tx: context.tx,
+				...input,
+				existingOnly: replay,
 				route,
-				onResult: binding.onResult,
-			});
+			} as never);
 		}
 	}
 	async function send<E extends Event>(
-		tx: Tx,
 		command: Command<
 			E,
 			InputOf<Schema>,
@@ -2131,16 +2138,12 @@ export function defineMachine<
 				readonly to: To[E];
 			},
 			// Builders cannot widen the payload type accepted by the hook.
-			NoInfer<Entry>
+			NoInfer<Entry>,
+			Tx
 		>,
-		effects: {
-			effect: EffectBinding<RuntimeContext, Tx>["effect"];
-			id: string;
-			route: string;
-			onResult: RuntimeEffectBinding<RuntimeContext, Tx>["onResult"];
-		}[],
 		success: { context?: RuntimeContext },
 	): Promise<Result<Row, StateKey, To[E]>> {
+		const { tx } = command;
 		// Reject a missing audit hook before any storage callbacks.
 		const auditEntry = command.auditEntry;
 		if (auditEntry !== undefined && (typeof auditEntry !== "function" || !audit))
@@ -2174,7 +2177,7 @@ export function defineMachine<
 		// Shared coordination scopes must precede the entity lock.
 		if (scope) await scope({ tx, input, actor: command.actor, id: command.id });
 		// The caller owns storage coordination and consistency.
-		const row = await lock(tx, command.id);
+		const row = await lock({ tx, id: command.id });
 		const creation = rule.from[0] === null;
 		if (!creation && row === undefined)
 			throw new ContinuantError("NOT_FOUND", "Entity not found");
@@ -2252,7 +2255,7 @@ export function defineMachine<
 				});
 				validateResult(result, command.id, to);
 				const replayContext = { ...context, row: result } as RuntimeContext;
-				await prepareEffects(rule, replayContext, effects, true);
+				await prepareEffects(rule, replayContext, true);
 				success.context = replayContext;
 				return result as Result<Row, StateKey, To[E]>;
 			}
@@ -2308,7 +2311,7 @@ export function defineMachine<
 		validateResult(updated, command.id, to);
 		// Reuse the context while exposing the saved row to later hooks.
 		Reflect.set(context, "row", updated);
-		await prepareEffects(rule, context, effects);
+		await prepareEffects(rule, context);
 		// Audit after related writes using the same storage context.
 		if (auditEntry && audit) {
 			const entry = await auditEntry(
@@ -2360,57 +2363,57 @@ export function defineMachine<
 		success.context = context;
 		return updated as unknown as Result<Row, StateKey, To[E]>;
 	}
-	function scopedSend<E extends Event>(tx: Tx, command: Parameters<typeof send<E>>[1]) {
-		const pending: {
-			effect: EffectBinding<RuntimeContext, Tx>["effect"];
-			id: string;
-			route: string;
-			onResult: RuntimeEffectBinding<RuntimeContext, Tx>["onResult"];
-		}[] = [];
+	function scopedSend<E extends Event>(command: Parameters<typeof send<E>>[0]) {
 		const success: { context?: RuntimeContext } = {};
-		let ready = false;
-		const dispatch = async () => {
-			if (!ready) throw new ContinuantError("LIFECYCLE", "Transition has not succeeded");
-			const results: EffectDispatchResult[] = [];
-			for (const item of pending) {
-				const route = item.onResult;
-				const result = await item.effect[effectProtocol].run(
-					item.id,
-					route
-						? ((async (
-								storage: Tx,
-								operation: import("./effects.js").EffectOperation<unknown>,
-								outcome: import("./effects.js").EffectOutcome<unknown>,
-							) => {
-								const command = await route.command({
-									operation,
-									outcome,
-								});
-								const target = route.machine;
-								if (target) await target.send(storage, command);
-								else await scopedSend(storage, command);
-							}) as never)
-						: undefined,
-					item.route,
-				);
-				results.push({ effect: item.effect.name, id: item.id, ...result });
-			}
-			return results;
-		};
 		const succeeded = onTransitionSuccess
 			? async () => {
-					ready = true;
-					if (success.context)
-						await onTransitionSuccess({ ...success.context, dispatch } as never);
+					if (success.context) {
+						const { tx: _tx, ...facts } = success.context;
+						const effects = Object.freeze(
+							(rules.get(facts.event)?.effects ?? []).map(
+								(binding) => binding.effect.name,
+							),
+						);
+						await onTransitionSuccess({ ...facts, effects } as never);
+					}
 				}
 			: undefined;
-		return machineLifecycle(() => send(tx, command, pending, success), succeeded);
+		return machineLifecycle(() => send(command, success), succeeded);
 	}
+	function resolveEffect({ effect, route }: { effect: string; route: string }) {
+		for (const [event, rule] of rules) {
+			for (const [index, binding] of (rule.effects ?? []).entries()) {
+				const expected = JSON.stringify([
+					name,
+					event,
+					index,
+					binding.onResult?.machine?.name ?? name,
+					!!binding.onResult,
+				]);
+				if (binding.effect.name !== effect || expected !== route) continue;
+				const result = binding.onResult;
+				if (!result) return {};
+				return {
+					apply: async ({
+						tx,
+						operation,
+						outcome,
+					}: EffectHandoffContext<Tx, unknown, unknown>) => {
+						const command = await result.command({ operation, outcome });
+						if (result.machine) await result.machine.send({ tx, ...command } as never);
+						else await scopedSend({ tx, ...command } as never);
+					},
+				};
+			}
+		}
+		throw new ContinuantError("CONFLICT", "Effect binding does not belong to this machine");
+	}
+
 	return Object.freeze({
 		name,
 		send: scopedSend,
 		query,
 		graph: Object.freeze({ next }),
-		[machineProtocol]: Object.freeze({}),
+		[machineProtocol]: Object.freeze({ resolveEffect }),
 	});
 }

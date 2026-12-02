@@ -17,15 +17,15 @@ type Transaction = { readonly kind: "test" };
 type Row = { id: string; status: string; reviewedBy: string; count: number };
 // Declarations keep these checks independent of a database driver.
 declare const database: {
-	lock(tx: Transaction, id: string): Promise<Row | undefined>;
-	save(
-		tx: Transaction,
-		id: string,
-		row: Readonly<Row>,
-		from: string,
-		to: string,
-		patch: Readonly<Partial<Row>> | undefined,
-	): Promise<Row | undefined>;
+	lock(context: { tx: Transaction; id: string }): Promise<Row | undefined>;
+	save(context: {
+		tx: Transaction;
+		id: string;
+		row: Readonly<Row>;
+		from: string;
+		to: string;
+		patch: Readonly<Partial<Row>> | undefined;
+	}): Promise<Row | undefined>;
 };
 // Verify lock-derived types and protected transition fields.
 const machine = defineMachine({
@@ -34,7 +34,7 @@ const machine = defineMachine({
 	state: "status",
 	states: ["pending", "approved", "rejected"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	input: (input: { reviewer: string }) => input,
 	events: {
 		approve: {
@@ -51,7 +51,8 @@ const machine = defineMachine({
 	},
 });
 async function check(tx: Transaction) {
-	const row = await machine.send(tx, {
+	const row = await machine.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -61,21 +62,24 @@ async function check(tx: Transaction) {
 	const count: number = row.count;
 	void status;
 	void count;
-	await machine.send(tx, {
+	await machine.send({
+		tx: tx,
 		id: "request",
 		// @ts-expect-error Unknown event.
 		event: "other",
 		actor: { id: "me" },
 		input: { reviewer: "me" },
 	});
-	await machine.send(tx, {
+	await machine.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		// @ts-expect-error Incorrect input.
 		input: { reviewer: 3 },
 	});
-	await machine.send(tx, {
+	await machine.send({
+		tx: tx,
 		// @ts-expect-error Incorrect identity type.
 		id: 1,
 		event: "approve",
@@ -90,7 +94,7 @@ defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	events: {
 		approve: {
 			from: ["pending"],
@@ -105,7 +109,7 @@ const custom = defineMachine({
 	key: "reference",
 	state: "phase",
 	states: ["ready", "done"],
-	lock: (_tx: Transaction, id: number) => ({
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: number }) => ({
 		reference: id,
 		phase: "ready" as string,
 		amount: 3,
@@ -114,7 +118,7 @@ const custom = defineMachine({
 	events: { finish: { from: ["ready"], to: "done" } },
 });
 async function customCheck(tx: Transaction) {
-	const row = await custom.send(tx, { id: 42, event: "finish", actor: { id: "me" } });
+	const row = await custom.send({ tx: tx, id: 42, event: "finish", actor: { id: "me" } });
 	const phase: "done" = row.phase;
 	const amount: number = row.amount;
 	void phase;
@@ -129,13 +133,14 @@ const audited = defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	audit: (_context: { tx: Transaction; entry: Entry }) => {},
 	events: { approve: { from: ["pending"], to: "approved" } },
 });
 // Invalid builders must not widen the writer's accepted payload.
 async function auditTypes(tx: Transaction) {
-	const result = await audited.send(tx, {
+	const result = await audited.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -151,35 +156,40 @@ async function auditTypes(tx: Transaction) {
 	});
 	const destination: "approved" = result.status;
 	void destination;
-	await audited.send(tx, { id: "request", event: "approve", actor: { id: "me" } });
-	await audited.send(tx, {
+	await audited.send({ tx: tx, id: "request", event: "approve", actor: { id: "me" } });
+	await audited.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		// @ts-expect-error The hook requires a string performer.
 		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id, performedBy: 123 }),
 	});
-	await audited.send(tx, {
+	await audited.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		// @ts-expect-error Required hook fields cannot be omitted.
 		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id }),
 	});
-	await audited.send(tx, {
+	await audited.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		// @ts-expect-error The builder cannot widen the hook's literal type.
 		auditEntry: ({ row }) => ({ verb: "deleted", subject: row.id, performedBy: "me" }),
 	});
-	await audited.send(tx, {
+	await audited.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		auditEntry: async ({ row }) => ({ verb: "approved", subject: row.id, performedBy: "me" }),
 	});
-	await custom.send(tx, {
+	await custom.send({
+		tx: tx,
 		id: 42,
 		event: "finish",
 		actor: { id: "me" },
@@ -196,12 +206,13 @@ const scalarAudit = defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	audit: (_context: { tx: Transaction; entry: string }) => {},
 	events: { approve: { from: ["pending"], to: "approved" } },
 });
 async function scalarTypes(tx: Transaction) {
-	await scalarAudit.send(tx, {
+	await scalarAudit.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -219,18 +230,20 @@ const existingWriter = defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	audit: writeTypedAudit,
 	events: { approve: { from: ["pending"], to: "approved" } },
 });
 async function writerTypes(tx: Transaction) {
-	await existingWriter.send(tx, {
+	await existingWriter.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		auditEntry: ({ row }) => ({ verb: "approved", subject: row.id, performedBy: "me" }),
 	});
-	await existingWriter.send(tx, {
+	await existingWriter.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -247,7 +260,7 @@ const lifecycle = defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	input: (value: { reviewer: string }) => value,
 	create: ({ tx, id, row, from, to, input, patch }) => {
 		const absent: undefined = row;
@@ -334,7 +347,8 @@ const lifecycle = defineMachine({
 });
 // Send preserves event literals in results and audit builders.
 async function lifecycleTypes(tx: Transaction) {
-	const row = await lifecycle.send(tx, {
+	const row = await lifecycle.send({
+		tx: tx,
 		id: "new",
 		event: "create",
 		input: { reviewer: "me" },
@@ -367,7 +381,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	events: { create: { from: [null], to: "pending" } },
 });
 defineMachine({
@@ -376,7 +390,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	// @ts-expect-error Global invariants require observe.
 	invariants: { valid: () => true },
 	events: { edit: { from: ["pending"], to: "pending" } },
@@ -387,7 +401,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	events: {
 		edit: {
 			from: ["pending"],
@@ -407,7 +421,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	observe: explicitObserver,
 	invariants: { valid: explicitPredicate },
 	events: { edit: { from: ["pending"], to: "pending" } },
@@ -418,7 +432,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	observe: () => ({ total: 1 }),
 	invariants: {
 		valid: (value) => {
@@ -451,7 +465,14 @@ const checkedBase = {
 	states: ["pending"],
 	lock: database.lock,
 	save: (context: SaveContext<Row, Transaction, string, "pending">) =>
-		database.save(context.tx, context.id, context.row, context.from, context.to, context.patch),
+		database.save({
+			tx: context.tx,
+			id: context.id,
+			row: context.row,
+			from: context.from,
+			to: context.to,
+			patch: context.patch,
+		}),
 	events: { edit: { from: ["pending"], to: "pending" } },
 } as const;
 const badInvariantAnnotation = {
@@ -495,7 +516,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	// @ts-expect-error Create cannot widen the row inferred from lock.
 	create: ({ id, to }) => ({ id, status: to }),
 	events: { create: { from: [null], to: "pending" } },
@@ -506,7 +527,7 @@ defineMachine({
 	state: "status",
 	states: ["pending"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	observe: () => [1, 2],
 	invariants: {
 		valid: (values) => {
@@ -566,34 +587,40 @@ const readers = defineMachine({
 	},
 });
 async function queryTypes(tx: Transaction) {
-	const rows: { id: string }[] = await readers.query(tx, {
+	const rows: { id: string }[] = await readers.query({
+		tx: tx,
 		query: "list",
 		actor: { id: "me" },
 		input: { limit: 10 },
 	});
-	const row: { id: string } | undefined = await readers.query(tx, {
+	const row: { id: string } | undefined = await readers.query({
+		tx: tx,
 		query: "find",
 		actor: { id: "me" },
 		input: "me",
 	});
-	const publicValue: "test" = await readers.query(tx, { query: "public", actor: { id: "me" } });
+	const publicValue: "test" = await readers.query({
+		tx: tx,
+		query: "public",
+		actor: { id: "me" },
+	});
 	void rows;
 	void row;
 	void publicValue;
 	// @ts-expect-error Each query keeps its own input type.
-	readers.query(tx, { query: "find", actor: { id: "me" }, input: { limit: 10 } });
+	readers.query({ tx: tx, query: "find", actor: { id: "me" }, input: { limit: 10 } });
 	// @ts-expect-error Parsed input cannot replace raw command input.
-	readers.query(tx, { query: "list", actor: { id: "me" }, input: 10 });
+	readers.query({ tx: tx, query: "list", actor: { id: "me" }, input: 10 });
 	// @ts-expect-error Query names cannot widen from a command.
-	readers.query(tx, { query: "missing", actor: { id: "me" } });
+	readers.query({ tx: tx, query: "missing", actor: { id: "me" } });
 	// @ts-expect-error Public queries require the native transaction.
-	readers.query({}, { query: "public", actor: { id: "me" } });
+	readers.query({ tx: {}, query: "public", actor: { id: "me" } });
 	// @ts-expect-error Query-only machines expose no mutation method.
-	readers.send(tx, { id: "x", event: "approve", actor: { id: "me" } });
+	readers.send({ tx: tx, id: "x", event: "approve", actor: { id: "me" } });
 	// @ts-expect-error Missing input remains a compile error.
-	readers.query(tx, { query: "find", actor: { id: "me" } });
+	readers.query({ tx: tx, query: "find", actor: { id: "me" } });
 	// @ts-expect-error Queries without a parser have no input contract.
-	readers.query(tx, { query: "public", actor: { id: "me" }, input: 1 });
+	readers.query({ tx: tx, query: "public", actor: { id: "me" }, input: 1 });
 }
 void queryTypes;
 
@@ -627,7 +654,8 @@ const checkedReaders = defineMachine({
 	},
 });
 async function checkedQueryTypes(tx: Transaction) {
-	const rows: { id: string }[] = await checkedReaders.query(tx, {
+	const rows: { id: string }[] = await checkedReaders.query({
+		tx: tx,
 		query: "list",
 		input: { limit: 2 },
 		actor: { id: "me" },
@@ -809,7 +837,8 @@ const idempotent = defineMachine({
 	},
 });
 async function idempotencyTypes(tx: Transaction) {
-	const result = await idempotent.send(tx, {
+	const result = await idempotent.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -819,13 +848,15 @@ async function idempotencyTypes(tx: Transaction) {
 	const destination: "approved" = result.status;
 	void destination;
 	// @ts-expect-error Enabled events require a command identity.
-	idempotent.send(tx, {
+	idempotent.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
 		input: { note: "ok" },
 	});
-	machine.send(tx, {
+	machine.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "me" },
@@ -879,16 +910,18 @@ const mixedIdempotency = defineMachine({
 	},
 });
 async function mixedIdempotencyTypes(tx: Transaction) {
-	mixedIdempotency.send(tx, { id: "x", event: "ordinary", actor: { id: "me" } });
-	mixedIdempotency.send(tx, {
+	mixedIdempotency.send({ tx: tx, id: "x", event: "ordinary", actor: { id: "me" } });
+	mixedIdempotency.send({
+		tx: tx,
 		id: "x",
 		event: "approve",
 		actor: { id: "me" },
 		idempotencyKey: "key",
 	});
 	// @ts-expect-error Enabled events still require their key.
-	mixedIdempotency.send(tx, { id: "x", event: "approve", actor: { id: "me" } });
-	mixedIdempotency.send(tx, {
+	mixedIdempotency.send({ tx: tx, id: "x", event: "approve", actor: { id: "me" } });
+	mixedIdempotency.send({
+		tx: tx,
 		id: "x",
 		event: "ordinary",
 		actor: { id: "me" },
@@ -949,7 +982,8 @@ const explicitlyIdempotent = defineMachine<
 	},
 });
 async function explicitlyIdempotentTypes(tx: Transaction) {
-	const row = await explicitlyIdempotent.send(tx, {
+	const row = await explicitlyIdempotent.send({
+		tx: tx,
 		id: "x",
 		event: "approve",
 		actor: { id: "me" },
@@ -957,7 +991,7 @@ async function explicitlyIdempotentTypes(tx: Transaction) {
 	});
 	const destination: "approved" = row.status;
 	void destination;
-	explicitlyIdempotent.send(tx, { id: "x", event: "ordinary", actor: { id: "me" } });
+	explicitlyIdempotent.send({ tx: tx, id: "x", event: "ordinary", actor: { id: "me" } });
 }
 void explicitlyIdempotentTypes;
 
@@ -999,7 +1033,8 @@ const explicitlyObserved = defineMachine<
 	},
 });
 async function explicitlyObservedTypes(tx: Transaction) {
-	const result = await explicitlyObserved.send(tx, {
+	const result = await explicitlyObserved.send({
+		tx: tx,
 		id: "x",
 		event: "approve",
 		actor: { id: "me" },
@@ -1007,7 +1042,8 @@ async function explicitlyObservedTypes(tx: Transaction) {
 	});
 	const destination: "approved" = result.status;
 	void destination;
-	explicitlyObserved.send(tx, {
+	explicitlyObserved.send({
+		tx: tx,
 		id: "x",
 		event: "approve",
 		actor: { id: "me" },
@@ -1065,7 +1101,8 @@ const idempotentCreation = defineMachine({
 	},
 });
 async function creationIdempotencyTypes(tx: Transaction) {
-	const result = await idempotentCreation.send(tx, {
+	const result = await idempotentCreation.send({
+		tx: tx,
 		id: "new",
 		event: "create",
 		actor: { id: "actor" },
@@ -1074,7 +1111,7 @@ async function creationIdempotencyTypes(tx: Transaction) {
 	const destination: "pending" = result.status;
 	void destination;
 	// @ts-expect-error Creation also requires its command identity.
-	idempotentCreation.send(tx, { id: "new", event: "create", actor: { id: "actor" } });
+	idempotentCreation.send({ tx: tx, id: "new", event: "create", actor: { id: "actor" } });
 }
 void creationIdempotencyTypes;
 
@@ -1122,20 +1159,22 @@ const permissionOnlyQuery = defineMachine({
 			read: ({ tx, input, access }) => {
 				const absent: undefined = access;
 				void absent;
-				return database.lock(tx, input);
+				return database.lock({ tx, id: input });
 			},
 		},
 	},
 });
 async function permissionOnlyQueryTypes(tx: Transaction) {
-	const row = await permissionOnlyQuery.query(tx, {
+	const row = await permissionOnlyQuery.query({
+		tx: tx,
 		query: "find",
 		input: "request",
 		actor: { id: "reviewer" },
 	});
 	const found: Row | undefined = row;
 	void found;
-	await permissionOnlyQuery.send(tx, {
+	await permissionOnlyQuery.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "reviewer" },
@@ -1147,9 +1186,10 @@ declare const effectStore: EffectStorage<Transaction, { amount: number }, string
 const generatedEffect = defineDurableEffect({
 	name: "payment",
 	...effectStore,
+	input: (value) => value,
 	leaseMs: 100,
 	maximumIdempotencyAgeMs: 1000,
-	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	handle: () => ({ status: "succeeded", value: "receipt" }),
 	reconcile: () => ({ status: "absent" }),
 });
 function generatedEffectTypes(tx: Transaction) {
@@ -1166,6 +1206,7 @@ const effectRows = new Map<
 >();
 const inferredPayment = defineDurableEffect({
 	name: "inferred-payment",
+	input: (value) => value,
 	leaseMs: 100,
 	maximumIdempotencyAgeMs: 1000,
 	load: ({ tx, id }: { tx?: Transaction; id: string }) => {
@@ -1185,10 +1226,10 @@ const inferredPayment = defineDurableEffect({
 		const revision: number = version;
 		void identity;
 		void revision;
-		await apply?.({ kind: "test" });
+		await apply?.({ tx: { kind: "test" } });
 		return row;
 	},
-	invoke: ({ snapshot }) => {
+	handle: ({ input: snapshot }) => {
 		const order: string = snapshot.orderId;
 		// @ts-expect-error The snapshot has no currency field.
 		snapshot.currency;
@@ -1211,9 +1252,10 @@ void effectLifecycleTypes;
 defineDurableEffect({
 	...effectStore,
 	name: "legacy-completion",
+	input: (value) => value,
 	leaseMs: 100,
 	maximumIdempotencyAgeMs: 1000,
-	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	handle: () => ({ status: "succeeded", value: "receipt" }),
 	reconcile: () => ({ status: "absent" }),
 	// @ts-expect-error Outcome routing belongs to the event binding.
 	complete: () => {},
@@ -1224,13 +1266,18 @@ const declarativeGood = defineMachine({
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: string }) => ({
+		id,
+		status: "pending",
+		amount: 60,
+	}),
 	save: ({ row, to }) => ({ ...row, status: to }),
-	onTransitionSuccess: ({ tx, row, dispatch }) => {
+	onTransitionSuccess: ({ row, effects }) => {
 		const n: number = row.amount;
 		void n;
-		void tx;
-		void dispatch;
+		void effects;
+		// @ts-expect-error Success hooks have no transaction.
+		row.tx;
 	},
 	events: {
 		finish: {
@@ -1266,7 +1313,11 @@ const missingEffectDispatch = defineMachine({
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: string }) => ({
+		id,
+		status: "pending",
+		amount: 60,
+	}),
 	save: ({ row, to }) => ({ ...row, status: to }),
 	events: {
 		finish: {
@@ -1286,7 +1337,11 @@ const wrongEffectSnapshot = defineMachine({
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: string }) => ({
+		id,
+		status: "pending",
+		amount: 60,
+	}),
 	save: ({ row, to }) => ({ ...row, status: to }),
 	onTransitionSuccess: () => {},
 	events: {
@@ -1321,7 +1376,7 @@ const effectConfigWithoutDispatch = {
 		to,
 		patch,
 	}: SaveContext<Row, Transaction, string, "pending" | "approved">) =>
-		database.save(tx, id, row, from, to, patch),
+		database.save({ tx, id, row, from, to, patch }),
 	events: {
 		approve: {
 			from: ["pending"],
@@ -1343,13 +1398,14 @@ defineMachine(effectConfigWithoutDispatch);
 
 const effectWithWrongTx = defineDurableEffect({
 	name: "other-storage",
+	input: (value) => value,
 	leaseMs: 100,
 	maximumIdempotencyAgeMs: 1000,
 	load: (_context: { tx?: { wrong: true }; id: string }) =>
 		undefined as EffectRecord<{ amount: number }, string> | undefined,
 	create: ({ row }) => row,
 	save: ({ row }) => row,
-	invoke: () => ({ status: "succeeded", value: "receipt" }),
+	handle: () => ({ status: "succeeded", value: "receipt" }),
 	reconcile: () => ({ status: "absent" }),
 });
 defineMachine({
@@ -1358,7 +1414,7 @@ defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	onTransitionSuccess: () => {},
 	events: {
 		approve: {
@@ -1391,10 +1447,12 @@ defineMachine({
 		void person;
 		void command;
 		void timestamp;
-		return database.save(tx, id, row, from, to, patch);
+		return database.save({ tx, id, row, from, to, patch });
 	},
 	observe: () => ({ prepared: true }),
-	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	onTransitionSuccess: ({ effects }) => {
+		void effects;
+	},
 	events: {
 		approve: {
 			from: ["pending"],
@@ -1424,7 +1482,7 @@ defineMachine<Transaction, string, Row>({
 	states: ["pending", "approved"],
 	lock: database.lock,
 	create: ({ id, to }) => ({ id, status: to, reviewedBy: "", count: 0 }),
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	events: {
 		approve: {
 			from: ["pending"],
@@ -1445,8 +1503,10 @@ defineMachine({
 	state: "status",
 	states: ["pending", "approved"],
 	lock: database.lock,
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
-	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
+	onTransitionSuccess: ({ effects }) => {
+		void effects;
+	},
 	events: {
 		approve: {
 			from: ["pending"],
@@ -1484,11 +1544,13 @@ const mixedEventEffects = defineMachine({
 	input: (input: { amount: number } | undefined) => input,
 	lock: database.lock,
 	create: ({ id, to, input }) => ({ id, status: to, reviewedBy: "", count: input?.amount ?? 0 }),
-	save: ({ tx, id, row, from, to, patch }) => database.save(tx, id, row, from, to, patch),
+	save: ({ tx, id, row, from, to, patch }) => database.save({ tx, id, row, from, to, patch }),
 	observe: ({ tx, id }) => ({ amount: 60, kind: tx.kind, id }),
 	invariants: { positive: ({ amount }) => amount > 0 },
 	audit: ({ entry }: { tx: Transaction; entry: { event: string } }) => void entry,
-	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	onTransitionSuccess: ({ effects }) => {
+		void effects;
+	},
 	events: {
 		open: { from: [null], to: "pending" },
 		approve: {
@@ -1531,7 +1593,8 @@ const mixedEventEffects = defineMachine({
 });
 
 async function mixedEventEffectTypes(tx: Transaction) {
-	const row = await mixedEventEffects.send(tx, {
+	const row = await mixedEventEffects.send({
+		tx: tx,
 		id: "request",
 		event: "approve",
 		actor: { id: "reviewer" },
@@ -1541,8 +1604,9 @@ async function mixedEventEffectTypes(tx: Transaction) {
 	const status: "approved" = row.status;
 	void status;
 	// @ts-expect-error Idempotent events still require a key.
-	mixedEventEffects.send(tx, { id: "request", event: "approve", actor: { id: "reviewer" } });
-	mixedEventEffects.send(tx, {
+	mixedEventEffects.send({ tx: tx, id: "request", event: "approve", actor: { id: "reviewer" } });
+	mixedEventEffects.send({
+		tx: tx,
 		id: "request",
 		event: "reject",
 		actor: { id: "reviewer" },
@@ -1559,7 +1623,9 @@ defineMachine({
 	states: ["pending", "approved"],
 	lock: database.lock,
 	save: ({ row, to }) => ({ ...row, status: to }),
-	onTransitionSuccess: ({ dispatch }) => dispatch(),
+	onTransitionSuccess: ({ effects }) => {
+		void effects;
+	},
 	events: {
 		skip: { from: ["pending"], to: "approved" },
 		approve: {
@@ -1604,7 +1670,8 @@ const checkedStoreQuery = defineMachine({
 	},
 });
 async function checkedStoreQueryTypes(tx: Transaction) {
-	const rows: { id: string }[] = await checkedStoreQuery.query(tx, {
+	const rows: { id: string }[] = await checkedStoreQuery.query({
+		tx: tx,
 		query: "list",
 		actor: { id: "reader" },
 	});
@@ -1617,7 +1684,7 @@ const routedTarget = defineMachine({
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	lock: (_tx: Transaction, id: number) => ({ id, status: "pending" }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: number }) => ({ id, status: "pending" }),
 	save: ({ row, to }) => ({ ...row, status: to }),
 	input: (value: { receipt: string }) => value,
 	events: { confirm: { from: ["pending"], to: "done" } },
@@ -1627,7 +1694,11 @@ const routedSource = defineMachine({
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: string }) => ({
+		id,
+		status: "pending",
+		amount: 60,
+	}),
 	save: ({ row, to }) => ({ ...row, status: to }),
 	onTransitionSuccess: () => {},
 	events: {
@@ -1669,7 +1740,11 @@ const routeStorage = {
 	key: "id" as const,
 	state: "status" as const,
 	states: ["pending", "done"] as const,
-	lock: (_tx: Transaction, id: string) => ({ id, status: "pending", amount: 60 }),
+	lock: ({ tx: _tx, id }: { tx: Transaction; id: string }) => ({
+		id,
+		status: "pending",
+		amount: 60,
+	}),
 	save: ({
 		row,
 		to,
@@ -1750,3 +1825,82 @@ defineMachine({
 		},
 	},
 });
+
+async function publicEffectSendTypes(tx: Transaction) {
+	const execution = await generatedEffect.send({ id: "payment:42", machine: declarativeGood });
+	if (execution.status === "settled" && execution.outcome.status === "succeeded") {
+		const receipt: string = execution.outcome.value;
+		void receipt;
+	}
+	const direct = await generatedEffect.send({ id: "standalone", input: { amount: 60 } });
+	if (direct.status === "succeeded") {
+		const receipt: string = direct.value;
+		void receipt;
+	}
+	// @ts-expect-error Select machine-backed recovery or direct invocation.
+	generatedEffect.send({ id: "payment:42" });
+	// @ts-expect-error The two invocation modes are mutually exclusive.
+	generatedEffect.send({ id: "payment:42", machine: declarativeGood, input: { amount: 60 } });
+	// @ts-expect-error Effect send takes no transaction context.
+	generatedEffect.send({ id: "payment:42", machine: declarativeGood, tx });
+	// @ts-expect-error Raw input retains its inferred type.
+	generatedEffect.send({ id: "standalone", input: { amount: "60" } });
+	// @ts-expect-error Query-only machines have no effect bindings.
+	generatedEffect.send({ id: "payment:42", machine: readers });
+}
+void publicEffectSendTypes;
+
+declare const parsedEffectStorage: EffectStorage<Transaction, { amount: number }, string>;
+const parsedEffect = defineDurableEffect({
+	name: "parsed-payment",
+	...parsedEffectStorage,
+	leaseMs: 100,
+	maximumIdempotencyAgeMs: 1000,
+	input: (input: { amount: string }) => ({ amount: Number(input.amount) }),
+	handle: (context) => {
+		const amount: number = context.input.amount;
+		void amount;
+		// @ts-expect-error Provider handlers never receive transaction contexts.
+		context.tx;
+		return { status: "succeeded", value: "receipt" };
+	},
+	reconcile: () => ({ status: "absent" }),
+});
+const parsedMachine = defineMachine({
+	name: "parsed-machine",
+	key: "id",
+	state: "status",
+	states: ["pending", "approved"],
+	lock: database.lock,
+	save: ({ row, to }) => ({ ...row, status: to }),
+	onTransitionSuccess: (context) => {
+		const names: readonly "parsed-payment"[] = context.effects;
+		void names;
+		// @ts-expect-error Success hooks do not expose tx.
+		context.tx;
+	},
+	events: {
+		skip: { from: ["pending"], to: "approved" },
+		approve: {
+			from: ["pending"],
+			to: "approved",
+			effects: [
+				{
+					effect: parsedEffect,
+					input: ({ row }) => ({ id: row.id, snapshot: { amount: "60" } }),
+					onResult: {
+						command: ({ operation }) => {
+							const amount: number = operation.snapshot.amount;
+							void amount;
+							return { id: operation.id, event: "skip", actor: { id: "provider" } };
+						},
+					},
+				},
+			],
+		},
+	},
+});
+void parsedMachine;
+
+// @ts-expect-error Effect settlement storage must match the declaring machine.
+effectWithWrongTx.send({ id: "payment:42", machine: declarativeGood });
