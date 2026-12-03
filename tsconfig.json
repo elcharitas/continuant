@@ -14,5 +14,11 @@
 			"continuant/effects": ["./src/effects.ts"]
 		}
 	},
-	"include": ["src/**/*.ts", "test/types.ts", "examples/**/*.ts", "scripts/**/*.ts"]
+	"include": [
+		"src/**/*.ts",
+		"test/types.ts",
+		"examples/**/*.ts",
+		"scripts/**/*.ts",
+		"skills/**/*.ts"
+	]
 }

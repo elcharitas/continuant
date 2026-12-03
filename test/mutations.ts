@@ -6,7 +6,7 @@ type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
 		name: "charge the wrong business amount",
-		file: "../examples/payment.ts",
+		file: "../skills/continuant/examples/payment.ts",
 		before: "snapshot: { orderId: row.id, amount: row.amount }",
 		after: "snapshot: { orderId: row.id, amount: row.amount + 1 }",
 	},
@@ -420,7 +420,7 @@ async function run(bail = false) {
 }
 
 try {
-	for (const path of ["src", "test", "examples", "package.json", "tsconfig.json"]) {
+	for (const path of ["src", "test", "examples", "skills", "package.json", "tsconfig.json"]) {
 		await cp(join(root, path), join(scratch, path), { recursive: true });
 	}
 	const baseline = await run();

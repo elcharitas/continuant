@@ -5313,5 +5313,7 @@
         }
       ]
     }
-  ]
+  ],
+  "status": "Heuristic draft, not a verified claim-by-claim audit.",
+  "actionStatus": "Historical proposed actions only; documentation and skill deletions have been reversed. Do not use these classifications as pruning evidence."
 }

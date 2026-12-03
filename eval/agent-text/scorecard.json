@@ -117,8 +117,10 @@
       "criticalFailures": 0
     }
   ],
-  "selected": "C",
+  "selected": null,
   "retentionThreshold": 2,
   "causalProof": false,
-  "limitation": "Initial system/developer prompt exposure cannot be inspected. File-level differences and explicit reads verified, but prompt contamination cannot be ruled out. One task, three replicates, ceiling effects; no generalization."
+  "limitation": "Initial system/developer prompt exposure cannot be inspected. File-level differences and explicit reads verified, but prompt contamination cannot be ruled out. One task, three replicates, ceiling effects; no generalization.",
+  "pruningDecision": "withdrawn",
+  "validity": "Exploratory observations only. Required initial-prompt exposure controls were not verified; no retention or deletion conclusion is supported."
 }

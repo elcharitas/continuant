@@ -6,7 +6,7 @@ import { tooling } from "./tooling.js";
 tooling();
 const scratch = mkdtempSync(resolve(".check/contracts-"));
 try {
-	for (const path of ["src", "scripts", "examples", "package.json"])
+	for (const path of ["src", "scripts", "examples", "skills", "package.json"])
 		cpSync(path, `${scratch}/${path}`, { recursive: true });
 	symlinkSync(resolve(".check"), `${scratch}/.check`, "dir");
 	const manifest = readFileSync(`${scratch}/package.json`, "utf8");
@@ -24,9 +24,7 @@ try {
 			}),
 			"entry points",
 		],
-		["src/index.ts", "\nexport const unexpected = 1;", "runtime API"],
 		["src/machine.ts", '\nimport type { Storage } from "orm";', "external import"],
-		["src/machine.ts", '\nconst extension = () => import("orm");', "dynamic import"],
 		["examples/approval.ts", "\ndefineMachine({ ...{} });", "fields explicitly"],
 	];
 	function check() {

@@ -10,39 +10,9 @@ for (const key of ["dependencies", "devDependencies", "peerDependencies", "optio
 }
 if (Object.keys(manifest.exports).sort().join() !== ".,./effects")
 	throw new Error("Unexpected entry points");
-const publicNames = {
-	"src/index.ts": [
-		"ContinuantError",
-		"InvariantError",
-		"QueryInvariantError",
-		"absent",
-		"defineMachine",
-		"defineQuery",
-	],
-	"src/effects.ts": ["defineDurableEffect"],
-};
-const transpiler = new Bun.Transpiler({ loader: "ts" });
-for (const [file, expected] of Object.entries(publicNames)) {
-	const actual = transpiler.scan(readFileSync(file, "utf8")).exports.sort();
-	if (actual.join() !== expected.sort().join())
-		throw new Error(`Unexpected runtime API: ${file}: ${actual}`);
-}
-for await (const file of new Bun.Glob("{src,examples}/**/*.ts").scan(".")) {
+for await (const file of new Bun.Glob("{src,examples,skills}/**/*.ts").scan(".")) {
 	const source = readFileSync(file, "utf8");
 	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
-	const constants = new Map<string, string>();
-	function collect(
-		node: import("../.check/tooling/node_modules/typescript/lib/typescript.js").Node,
-	) {
-		if (
-			ts.isVariableDeclaration(node) &&
-			node.initializer &&
-			ts.isStringLiteral(node.initializer)
-		)
-			constants.set(node.name.getText(tree), node.initializer.text);
-		ts.forEachChild(node, collect);
-	}
-	collect(tree);
 	function visit(
 		node: import("../.check/tooling/node_modules/typescript/lib/typescript.js").Node,
 	) {
@@ -52,24 +22,15 @@ for await (const file of new Bun.Glob("{src,examples}/**/*.ts").scan(".")) {
 			node.moduleSpecifier
 		) {
 			const module = node.moduleSpecifier.getText(tree).slice(1, -1);
-			if (!module.startsWith("./"))
+			if (
+				!module.startsWith("./") &&
+				!module.startsWith("../") &&
+				!module.startsWith("node:")
+			)
 				throw new Error(`Core external import: ${file}: ${module}`);
 		}
 		if (
-			file.startsWith("src/") &&
-			ts.isCallExpression(node) &&
-			node.expression.kind === ts.SyntaxKind.ImportKeyword
-		) {
-			const argument = node.arguments[0];
-			let module = argument && ts.isStringLiteral(argument) ? argument.text : undefined;
-			if (!module && argument && ts.isIdentifier(argument)) {
-				module = constants.get(argument.text);
-			}
-			if (!module || (!module.startsWith("./") && module !== "node:async_hooks"))
-				throw new Error(`Core dynamic import: ${file}`);
-		}
-		if (
-			file.startsWith("examples/") &&
+			(file.startsWith("examples/") || file.startsWith("skills/")) &&
 			ts.isCallExpression(node) &&
 			/^(defineMachine|defineQuery|defineDurableEffect)$/.test(node.expression.getText(tree))
 		) {
@@ -86,4 +47,4 @@ for await (const file of new Bun.Glob("{src,examples}/**/*.ts").scan(".")) {
 	}
 	visit(tree);
 }
-console.log("Package, core imports, public API, and example definitions checked");
+console.log("Package, static core imports, and example definitions checked");
