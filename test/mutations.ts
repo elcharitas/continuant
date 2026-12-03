@@ -5,6 +5,19 @@ import { dirname, join, resolve } from "node:path";
 type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
+		name: "ignore notification failure in ancestry",
+		file: "lifecycle.ts",
+		before: "for (const callback of frame.successes) await callback();\n\t\t} catch (error) {\n\t\t\tframe.failed = true;",
+		after: "for (const callback of frame.successes) await callback();\n\t\t} catch (error) {\n\t\t\tframe.failed = false;",
+	},
+	{
+		name: "let children bypass pending success hooks",
+		file: "lifecycle.ts",
+		before: "!parent.active && !parent.notifying",
+		after: "!parent.active",
+	},
+
+	{
 		name: "allow backward state edges",
 		file: "machine.ts",
 		before: "if ((sourceRank as number) > (rank(rule.to) as number))",

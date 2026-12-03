@@ -33,6 +33,7 @@ After adoption, review what disappeared as well as what passes. Retain condition
 - Define transitions with `defineMachine({ ... })` and execute them with `machine.send({ id, event, actor, input })`.
 - Show definition fields explicitly in examples.
 - Start with inferred factory calls. Supply types at data boundaries such as `lock`, effect `input`, or the audit entry hook. Do not repeat inferred types across callbacks or default to a long machine generic signature. Report an inference failure rather than hiding it with casts.
+- Use optional `defineQuery({ input, authorize, read, ensures })` when query callbacks need an inference boundary. `read` retains actor, parsed input, awaited access, and query name; omitted input and authorization remain supported.
 - Input is application-defined and optional. Pass the parsed value unchanged through the lifecycle; do not assume it contains storage. Authors may include a transaction or any other dependency if needed.
 - Express requirements through machine callbacks rather than building a second transition executor around `send`.
 - Keep related business writes in `create` or `save`, and keep audit writes in the same supplied context.

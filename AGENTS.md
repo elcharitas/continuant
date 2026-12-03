@@ -35,7 +35,8 @@ use [the Continuant skill](skills/continuant/SKILL.md) and its relevant referenc
 - Keep `lock` and `save` in the machine definition. The application owns persistence.
   Input is optional and application-defined, with no required storage handle.
 - Keep runtime, development, and peer dependencies at zero.
-- Do not add ORM imports, database adapters, factories, or registries to the core.
+- Do not add ORM imports, database adapters, factories, or registries to the core,
+  apart from the optional `defineQuery` inference helper.
 - Keep the public entry points `continuant` and `continuant/effects`.
 - Audit payloads are application-defined and typed through the audit hook.
 - Enforce configuration dependencies through types. Do not add explicit

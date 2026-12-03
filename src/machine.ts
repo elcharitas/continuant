@@ -666,6 +666,44 @@ type QueryAccess<F> = QueryFunction extends F
 			? undefined
 			: Awaited<ReturnType<F>>
 		: undefined;
+type QueryDefinition<Schema, Access, Result> = {
+	readonly input?: Schema;
+	readonly validateInput?: (input: unknown) => Awaitable<NoInfer<OutputOf<Schema>>>;
+	readonly read: (context: QueryContext<NoInfer<OutputOf<Schema>>, NoInfer<Access>>) => Result;
+	readonly ensures?: Readonly<
+		Record<
+			string,
+			(
+				context: QueryEnsuresContext<
+					NoInfer<OutputOf<Schema>>,
+					NoInfer<Access>,
+					NoInfer<Awaited<Result>>
+				>,
+			) => boolean
+		>
+	>;
+};
+
+/**
+ * Infer a query's parsed input, authorization access, and read result together.
+ * Returns the definition unchanged for use in a machine's queries.
+ */
+export function defineQuery<Schema = undefined, Access = undefined, Result = unknown>(
+	definition: QueryDefinition<Schema, QueryAccess<() => Access>, Result> & {
+		readonly authorize: (
+			context: QueryAuthorizationContext<NoInfer<OutputOf<Schema>>>,
+		) => Access;
+	},
+): QueryDefinition<Schema, QueryAccess<() => Access>, Result> & {
+	readonly authorize: (context: QueryAuthorizationContext<OutputOf<Schema>>) => Access;
+};
+export function defineQuery<Schema = undefined, Result = unknown>(
+	definition: QueryDefinition<Schema, undefined, Result> & { readonly authorize?: undefined },
+): QueryDefinition<Schema, undefined, Result>;
+export function defineQuery(definition: unknown): unknown {
+	return definition;
+}
+
 type QuerySlots = {
 	/**
 	 * Parsed input supplied after validation succeeds.

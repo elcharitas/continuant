@@ -9,7 +9,7 @@ import type {
 	SaveContext,
 	StandardSchema,
 } from "../src/index.js";
-import { absent, defineMachine } from "../src/index.js";
+import { absent, defineMachine, defineQuery } from "../src/index.js";
 
 type Row = { id: string; status: string; count: number; reviewer: string };
 type Connection = { read(id: string): Row | undefined; write(row: Row): Row };
@@ -277,6 +277,118 @@ async function queryContracts() {
 	readers.query({ query: "public", actor, tx: connection });
 }
 void queryContracts;
+
+// A query boundary infers each stage before entering the machine's map.
+const findQuery = defineQuery({
+	input: (value: { id: string }) => value.id,
+	authorize: async ({ input, actor, query }) => ({ id: input, owner: actor.id, name: query }),
+	read: async ({ input, actor, access, query }) => {
+		const id: string = input;
+		const owner: string = actor.id;
+		const name: string = query;
+		// @ts-expect-error Authorization output has no invented field.
+		void access.missing;
+		return { id, owner, name, authorizedId: access.id };
+	},
+	ensures: {
+		identified: ({ input, actor, access, query, result }) => {
+			// @ts-expect-error Postcondition results remain readonly.
+			result.id = "other";
+			return result.id === input && result.owner === actor.id && access.name === query;
+		},
+	},
+});
+const publicQuery = defineQuery({
+	read: ({ input, access, actor, query }) => {
+		const empty: undefined = input;
+		const none: undefined = access;
+		void empty;
+		void none;
+		return actor.id.length + query.length;
+	},
+	ensures: { nonnegative: ({ result }) => result >= 0 },
+});
+const voidAuthorization = defineQuery({
+	authorize: ({ input, actor }) => {
+		const empty: undefined = input;
+		void empty;
+		void actor.id;
+	},
+	read: ({ access }) => {
+		const none: undefined = access;
+		return none;
+	},
+});
+declare const querySchema: StandardSchema<number, string>;
+const schemaQuery = defineQuery({
+	input: querySchema,
+	validateInput: async (value) => Number(value),
+	read: ({ input, access }) => {
+		const none: undefined = access;
+		void none;
+		return input.toFixed();
+	},
+});
+const inferredQueries = defineMachine({
+	name: "inferred-queries",
+	queries: {
+		find: findQuery,
+		public: publicQuery,
+		void: voidAuthorization,
+		schema: schemaQuery,
+		inline: { read: () => true },
+	},
+});
+const inferredFind: Promise<{ id: string; owner: string; name: string; authorizedId: string }> =
+	inferredQueries.query({ query: "find", actor, input: { id: "one" } });
+const inferredPublic: Promise<number> = inferredQueries.query({ query: "public", actor });
+const inferredVoid: Promise<undefined> = inferredQueries.query({ query: "void", actor });
+const inferredSchema: Promise<string> = inferredQueries.query({
+	query: "schema",
+	actor,
+	input: "1",
+});
+const inferredInline: Promise<boolean> = inferredQueries.query({ query: "inline", actor });
+void [inferredFind, inferredPublic, inferredVoid, inferredSchema, inferredInline];
+const combinedQueries = defineMachine({
+	name: "combined-queries",
+	key: "id",
+	state: "status",
+	states: ["pending"],
+	lock: ({ id }: { id: string }) => ({ id, status: "pending" }),
+	save: ({ row }) => row,
+	events: { refresh: { from: ["pending"], to: "pending" } },
+	queries: {
+		find: defineQuery({
+			input: (value: { id: string }) => value.id,
+			authorize: ({ input, actor }) => ({ id: input, owner: actor.id }),
+			read: ({ input, access }) => input + access.owner,
+			ensures: { identified: ({ result }) => result.length > 0 },
+		}),
+		public: publicQuery,
+	},
+});
+const combinedResult: Promise<string> = combinedQueries.query({
+	query: "find",
+	actor,
+	input: { id: "one" },
+});
+void combinedResult;
+// @ts-expect-error The helper preserves required raw input.
+inferredQueries.query({ query: "find", actor });
+// @ts-expect-error Parsed input does not replace the schema's raw input.
+inferredQueries.query({ query: "schema", actor, input: 1 });
+defineQuery({
+	read: () => 1,
+	// @ts-expect-error Query postconditions must remain synchronous.
+	ensures: { invalid: async () => true },
+});
+defineQuery({
+	input: (value: string) => value.length,
+	// @ts-expect-error Parser overrides must produce the declared parsed type.
+	validateInput: () => "wrong",
+	read: ({ input }) => input,
+});
 
 // Standard Schema keeps distinct caller and validated input contracts.
 declare const schema: StandardSchema<{ amount: number }, { amount: string }>;

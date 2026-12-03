@@ -984,3 +984,104 @@ test("preparation validates raw input and recovery uses the persisted transforme
 	);
 	expect(charged).toBe(60);
 });
+
+for (const failure of [false, true]) {
+	test(`late child waits for an asynchronous parent success hook, failure ${failure}`, async () => {
+		let releaseChild = () => {};
+		let childEntered = () => {};
+		let releaseHook = () => {};
+		let hookEntered = () => {};
+		const childWaiting = new Promise<void>((resolve) => (releaseChild = resolve));
+		const childStarted = new Promise<void>((resolve) => (childEntered = resolve));
+		const hookWaiting = new Promise<void>((resolve) => (releaseHook = resolve));
+		const hookStarted = new Promise<void>((resolve) => (hookEntered = resolve));
+		let notifications = 0;
+		let childResult: Promise<unknown> = Promise.resolve();
+		const child = defineMachine({
+			name: "late-child-success",
+			key: "id",
+			state: "status",
+			states: ["pending", "done"],
+			lock: ({ id }: { id: string }) => ({ id, status: "pending" }),
+			save: async ({ row, to }) => {
+				childEntered();
+				await childWaiting;
+				return { ...row, status: to };
+			},
+			onTransitionSuccess: () => {
+				notifications++;
+			},
+			events: { finish: { from: ["pending"], to: "done" } },
+		});
+		const parent = defineMachine({
+			name: "parent-success-hook",
+			key: "id",
+			state: "status",
+			states: ["pending", "done"],
+			lock: ({ id }: { id: string }) => ({ id, status: "pending" }),
+			save: async ({ row, to }) => {
+				childResult = child.send({ id: "child", event: "finish", actor: { id: "actor" } });
+				await childStarted;
+				return { ...row, status: to };
+			},
+			onTransitionSuccess: async () => {
+				hookEntered();
+				await hookWaiting;
+				if (failure) throw new Error("Success hook failed");
+			},
+			events: { finish: { from: ["pending"], to: "done" } },
+		});
+		const parentResult = parent.send({ id: "parent", event: "finish", actor: { id: "actor" } });
+		await hookStarted;
+		releaseChild();
+		await childResult;
+		expect(notifications).toBe(0);
+		releaseHook();
+		if (failure) await expect(parentResult).rejects.toThrow("Success hook failed");
+		else await parentResult;
+		expect(notifications).toBe(failure ? 0 : 1);
+	});
+}
+
+test("late child stays suppressed after the parent success hook rejects", async () => {
+	let release = () => {};
+	const waiting = new Promise<void>((resolve) => (release = resolve));
+	let childResult: Promise<unknown> = Promise.resolve();
+	let notifications = 0;
+	const child = defineMachine({
+		name: "child-after-hook-failure",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id }: { id: string }) => ({ id, status: "pending" }),
+		save: async ({ row, to }) => {
+			await waiting;
+			return { ...row, status: to };
+		},
+		onTransitionSuccess: () => {
+			notifications++;
+		},
+		events: { finish: { from: ["pending"], to: "done" } },
+	});
+	const parent = defineMachine({
+		name: "failed-hook-parent",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id }: { id: string }) => ({ id, status: "pending" }),
+		save: ({ row, to }) => {
+			childResult = child.send({ id: "child", event: "finish", actor: { id: "actor" } });
+			return { ...row, status: to };
+		},
+		onTransitionSuccess: () => {
+			throw new Error("Success hook failed");
+		},
+		events: { finish: { from: ["pending"], to: "done" } },
+	});
+	await expect(
+		parent.send({ id: "parent", event: "finish", actor: { id: "actor" } }),
+	).rejects.toThrow("Success hook failed");
+	release();
+	await childResult;
+	expect(notifications).toBe(0);
+});

@@ -31,4 +31,4 @@ export type {
 	StandardSchema,
 	TransitionSuccessContext,
 } from "./machine.js";
-export { absent, defineMachine } from "./machine.js";
+export { absent, defineMachine, defineQuery } from "./machine.js";

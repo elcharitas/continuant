@@ -68,20 +68,40 @@ Configure `audit({ input, entry })` on the machine and optionally supply `auditE
 `graph.next(state, event)` is a static lookup. Use `send` to execute the transition and its requirements.
 
 
-When a query has inline `ensures`, TypeScript can infer `result` as `unknown` if the reader's parameters also rely on inference. Type the reader at the storage boundary; a return annotation alone does not resolve this compiler limitation:
+Use the optional `defineQuery` helper to infer parsed input, authorization access, and the read result before placing the query in a machine:
 
 ```ts
-queries: {
-  list: {
-    read: (_context: { input: undefined }) => [...rows.values()],
-    ensures: {
-      identified: ({ result }) => result.every(row => row.id.length > 0),
-    },
+import { defineMachine, defineQuery } from "continuant";
+
+const rows = new Map<string, { id: string; ownerId: string; title: string }>();
+rows.set("42", { id: "42", ownerId: "alice", title: "Example" });
+
+const find = defineQuery({
+  input: (value: { id: string }) => value.id,
+  authorize: ({ input, actor }) => {
+    const row = rows.get(input);
+    if (!row || row.ownerId !== actor.id) throw new Error("Forbidden");
+    return row;
   },
-},
+  read: ({ access }) => ({ id: access.id, title: access.title }),
+});
+
+const records = defineMachine({
+  name: "records",
+  queries: { find },
+});
+
+const record = await records.query({
+  query: "find",
+  actor: { id: "alice" },
+  input: { id: "42" },
+});
+// record: { id: string; title: string }
 ```
 
-The result and predicate parameters remain inferred. Add the input, actor, or access fields to that boundary only when the reader uses them.
+`read` receives `{ actor, input, access, query }`: `input` is the parsed value and `access` is the awaited authorization result. Without an authorizer, `access` is `undefined`. Input may also be omitted. The helper infers the awaited read result in synchronous `ensures` predicates and preserves the schema's raw caller input type.
+
+`defineQuery` returns the definition unchanged. The machine still owns validation, authorization, reading, and postconditions. Existing inline definitions remain supported; when their callback inference needs a boundary, use the helper or explicitly type the reader's context at the storage boundary.
 
 ## Ordered state values
 
