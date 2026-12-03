@@ -8,7 +8,11 @@
 		"exactOptionalPropertyTypes": true,
 		"verbatimModuleSyntax": true,
 		"noEmit": true,
-		"lib": ["ES2022", "DOM"]
+		"lib": ["ES2022", "DOM"],
+		"paths": {
+			"continuant": ["./src/index.ts"],
+			"continuant/effects": ["./src/effects.ts"]
+		}
 	},
-	"include": ["src/**/*.ts", "test/types.ts"]
+	"include": ["src/**/*.ts", "test/types.ts", "examples/**/*.ts"]
 }

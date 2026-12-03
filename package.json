@@ -19,15 +19,17 @@
 		"src",
 		"skills",
 		"README.md",
-		"LICENSE"
+		"LICENSE",
+		"examples"
 	],
 	"scripts": {
 		"build": "bun build src/index.ts src/effects.ts --outdir dist --target browser --minify --splitting",
-		"lint": "bunx @biomejs/biome@2.5.14 check --indent-width=4 --line-width=100 --error-on-warnings src test package.json tsconfig.json release-please-config.json .release-please-manifest.json",
+		"lint": "bunx @biomejs/biome@2.5.14 check --indent-width=4 --line-width=100 --error-on-warnings src test scripts examples package.json tsconfig.json release-please-config.json .release-please-manifest.json",
 		"prepare": "bun run build",
-		"typecheck": "bun build --check --target bun --packages external --outdir .check src/index.ts src/effects.ts test/types.ts",
+		"typecheck": "bun scripts/typecheck.ts",
 		"test": "bun test",
-		"test:mutations": "bun run test/mutations.ts"
+		"test:mutations": "bun run test/mutations.ts",
+		"check:contracts": "bun scripts/check-contracts.ts"
 	},
 	"packageManager": "bun@1.4.4",
 	"license": "MIT",
