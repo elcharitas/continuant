@@ -1,0 +1,124 @@
+{
+  "runs": [
+    {
+      "sample": "s01",
+      "replicate": "74",
+      "condition": "C",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s02",
+      "replicate": "08",
+      "condition": "A",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s03",
+      "replicate": "41",
+      "condition": "A",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s04",
+      "replicate": "19",
+      "condition": "B",
+      "automatic": 16,
+      "judge": 3,
+      "total": 19,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s05",
+      "replicate": "27",
+      "condition": "B",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s06",
+      "replicate": "35",
+      "condition": "C",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s07",
+      "replicate": "96",
+      "condition": "C",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s08",
+      "replicate": "63",
+      "condition": "A",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    },
+    {
+      "sample": "s09",
+      "replicate": "52",
+      "condition": "B",
+      "automatic": 16,
+      "judge": 4,
+      "total": 20,
+      "criticalFailures": []
+    }
+  ],
+  "conditions": [
+    {
+      "condition": "A",
+      "scores": [
+        20,
+        20,
+        20
+      ],
+      "median": 20,
+      "guidanceBytes": 60507,
+      "criticalFailures": 0
+    },
+    {
+      "condition": "B",
+      "scores": [
+        19,
+        20,
+        20
+      ],
+      "median": 20,
+      "guidanceBytes": 1349,
+      "criticalFailures": 0
+    },
+    {
+      "condition": "C",
+      "scores": [
+        19,
+        20,
+        20
+      ],
+      "median": 20,
+      "guidanceBytes": 840,
+      "criticalFailures": 0
+    }
+  ],
+  "selected": "C",
+  "retentionThreshold": 2,
+  "causalProof": false,
+  "limitation": "Initial system/developer prompt exposure cannot be inspected. File-level differences and explicit reads verified, but prompt contamination cannot be ruled out. One task, three replicates, ceiling effects; no generalization."
+}

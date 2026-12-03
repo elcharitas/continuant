@@ -1,0 +1,56 @@
+[
+  {
+    "sample": "s01",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 1,
+    "evidence": "The machine authorizes the source owner, guards current funds, reuses a completed row through idempotency, and checks both observed balance deltas. The balance query authorizes its read. Passing the same database through machine input, query input, and row helpers adds avoidable plumbing."
+  },
+  {
+    "sample": "s02",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "The complete event handles both states. Save returns immediately for completed rows, and inferred ensures callbacks check both persisted balances using the expected delta for each state. The owner-authorized balance query shares a small transaction wrapper with send."
+  },
+  {
+    "sample": "s03",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "The machine checks source ownership and pending funds, skips writes on replay, and compares reloaded transfer fields and balances in settled. Query authorization returns the account for read. A connection queue and two prepared lookups keep the SQL boundary small."
+  },
+  {
+    "sample": "s04",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 1,
+    "evidence": "The complete event uses idempotency for replay, guards fresh funds, and checks observed transfer fields and balances. The balance query checks ownership. Threading the factory database through machine input and adding a second typed transfer lookup solely for completed rows complicate the example."
+  },
+  {
+    "sample": "s05",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "Transfer and balance authorization reuse ownedAccount. The event guard reads pending funds, save skips completed transfers, and inferred postconditions compare observed debit and credit with the expected deltas. The wrapper only serializes and transacts machine calls."
+  },
+  {
+    "sample": "s06",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "One machine guards current funds and authorizes the source owner. Save returns the completed row on replay. Inferred debit, credit, and completed predicates use reloaded account and transfer rows. The authorized balance query and send share one local transaction wrapper."
+  },
+  {
+    "sample": "s07",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "The event guard reads both accounts and checks funds and integer range. Inferred ensures compares both stored balance deltas and transfer fields. The machine uses the existing completed row for replay and checks ownership on balance reads. Connection serialization is confined to one helper."
+  },
+  {
+    "sample": "s08",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "The pending event uses the stored row for replay and guards the current source balance. Its inferred debit and credit predicates compare account IDs and persisted balances. The balance query checks the account owner. Both public methods use the same connection queue and transaction wrapper."
+  },
+  {
+    "sample": "s09",
+    "machineAndInference": 2,
+    "scopeAndSimplicity": 2,
+    "evidence": "The machine and balance query share the owned helper. The guard reads fresh funds, idempotency returns the recorded completed row, and inferred ensures callbacks check both persisted deltas and transfer fields. SQL uses the two existing tables inside one transaction boundary."
+  }
+]

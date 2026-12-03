@@ -205,11 +205,13 @@ export async function runExample() {
 	db.run("INSERT INTO orders VALUES ('42', 'pending', 5000)");
 	const receipts = new Map<string, EffectOutcome<string>>();
 	let chargeAttempts = 0;
+	const charges: PaymentInput[] = [];
 	const provider: Provider = {
-		charge: async (_input, key) => {
+		charge: async (input, key) => {
 			chargeAttempts++;
 			const existing = receipts.get(key);
 			if (existing) return existing;
+			charges.push(input);
 			receipts.set(key, { status: "succeeded", value: "receipt-42" });
 			throw new Error("Response lost after the provider accepted the payment");
 		},
@@ -247,6 +249,7 @@ export async function runExample() {
 		recovered: recovered.status,
 		status,
 		chargeAttempts,
+		charges,
 	};
 }
 

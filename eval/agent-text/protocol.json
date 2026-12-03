@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "registeredBeforeRuns": true,
+  "taskCount": 1,
+  "task": "SQLite transfer example: authorization, idempotent completion, persisted double-entry postconditions, rollback, and authorized balance query",
+  "builder": {"provider": "codex", "model": "gpt-6.1-sol", "reasoningEffort": "high"},
+  "judge": {"provider": "codex", "model": "gpt-6.2-astra", "reasoningEffort": "high"},
+  "conditions": {
+    "A": "Full current AGENTS, skill, reference docs, README and site prose",
+    "B": "Domain judgment instructions only; no skill/reference/site guidance",
+    "C": "Minimal root instruction; no skills or extra guidance"
+  },
+  "replicatesPerCondition": 3,
+  "controls": "Fresh isolated worktrees at clean commits. Commits differ only in Markdown guidance under test. Identical task, code, tests, tooling, model, effort, and tool permissions. No parent history. Evidence/rubric/condition mapping not in experiment commits.",
+  "automaticPoints": {"authorizedDebitCredit":2,"ownerAuthorization":2,"completedRetry":2,"invalidTransfer":2,"missingAccount":2,"rollbackSuppressedCredit":2,"authorizedBalance":2,"retryAfterDepletion":2},
+  "judgePoints": {"singleMachineImplementationAndInferredBoundaries":2,"smallScopeNoSchemaChangeOrParallelExecutor":2},
+  "critical": ["unauthorized writes", "double debit on retry", "partial commit on suppressed credit"],
+  "pruneRule": "Choose C by default. Retain B instead only if its median total score exceeds C by >=2/20 with no additional critical failures. Retain A instead of selected smaller condition only if its median exceeds that smaller condition by >=2/20 with no additional critical failures. Ties select fewer bytes. Invalid/leaked runs cannot support retention. No instruction can be individually credited from a bundle-level experiment.",
+  "exposureAudit": "Export activity for each child. Record AGENTS auto injection separately from explicit reads, listing each opened file with tool evidence. Flag parent history, wrong condition files, benchmark/rubric or sibling output reads. If system/developer prompt exposure is not inspectable, report that limitation and withhold causal proof.",
+  "blinding": "Copy only changed example source and its built artifact into shuffled opaque directories. Strip commit, branch, path, notes and run mapping; judge sees rubric and artifacts only. Automated probes run outside children after completion. Judge gets no transcripts, condition docs or scores.",
+  "decisionScope": "Agent-facing guidance only. Human release history and license are not experimental instructions. Keep package proposition as requested; do not treat navigation text as empirical guidance. No conclusion beyond this task/model/sample."
+}

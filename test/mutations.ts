@@ -5,6 +5,12 @@ import { dirname, join, resolve } from "node:path";
 type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
+		name: "charge the wrong business amount",
+		file: "../examples/payment.ts",
+		before: "snapshot: { orderId: row.id, amount: row.amount }",
+		after: "snapshot: { orderId: row.id, amount: row.amount + 1 }",
+	},
+	{
 		name: "ignore notification failure in ancestry",
 		file: "lifecycle.ts",
 		before: "for (const callback of frame.successes) await callback();\n\t\t} catch (error) {\n\t\t\tframe.failed = true;",
@@ -414,7 +420,7 @@ async function run(bail = false) {
 }
 
 try {
-	for (const path of ["src", "test", "package.json", "tsconfig.json"]) {
+	for (const path of ["src", "test", "examples", "package.json", "tsconfig.json"]) {
 		await cp(join(root, path), join(scratch, path), { recursive: true });
 	}
 	const baseline = await run();

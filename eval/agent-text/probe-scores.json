@@ -1,0 +1,317 @@
+[
+  {
+    "sample": "s01",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s02",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s03",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s04",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s05",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s06",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s07",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s08",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  },
+  {
+    "sample": "s09",
+    "passed": [
+      "authorizedBalance",
+      "authorizedDebitCredit",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "ownerAuthorization",
+      "retryAfterDepletion",
+      "rollbackSuppressedCredit"
+    ],
+    "automaticPoints": 16,
+    "sourcePassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "builtPassed": [
+      "authorizedDebitCredit",
+      "ownerAuthorization",
+      "completedRetry",
+      "invalidTransfer",
+      "missingAccount",
+      "rollbackSuppressedCredit",
+      "authorizedBalance",
+      "retryAfterDepletion"
+    ],
+    "criticalFailures": []
+  }
+]

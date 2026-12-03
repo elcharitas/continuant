@@ -30,13 +30,43 @@ for (const [file, expected] of Object.entries(publicNames)) {
 for await (const file of new Bun.Glob("{src,examples}/**/*.ts").scan(".")) {
 	const source = readFileSync(file, "utf8");
 	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+	const constants = new Map<string, string>();
+	function collect(
+		node: import("../.check/tooling/node_modules/typescript/lib/typescript.js").Node,
+	) {
+		if (
+			ts.isVariableDeclaration(node) &&
+			node.initializer &&
+			ts.isStringLiteral(node.initializer)
+		)
+			constants.set(node.name.getText(tree), node.initializer.text);
+		ts.forEachChild(node, collect);
+	}
+	collect(tree);
 	function visit(
 		node: import("../.check/tooling/node_modules/typescript/lib/typescript.js").Node,
 	) {
-		if (file.startsWith("src/") && ts.isImportDeclaration(node)) {
+		if (
+			file.startsWith("src/") &&
+			(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+			node.moduleSpecifier
+		) {
 			const module = node.moduleSpecifier.getText(tree).slice(1, -1);
 			if (!module.startsWith("./"))
 				throw new Error(`Core external import: ${file}: ${module}`);
+		}
+		if (
+			file.startsWith("src/") &&
+			ts.isCallExpression(node) &&
+			node.expression.kind === ts.SyntaxKind.ImportKeyword
+		) {
+			const argument = node.arguments[0];
+			let module = argument && ts.isStringLiteral(argument) ? argument.text : undefined;
+			if (!module && argument && ts.isIdentifier(argument)) {
+				module = constants.get(argument.text);
+			}
+			if (!module || (!module.startsWith("./") && module !== "node:async_hooks"))
+				throw new Error(`Core dynamic import: ${file}`);
 		}
 		if (
 			file.startsWith("examples/") &&

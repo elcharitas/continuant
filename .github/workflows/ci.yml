@@ -45,8 +45,8 @@ jobs:
           cd "$consumer"
           printf '{"private":true,"type":"module"}\n' > package.json
           bun add --ignore-scripts "$RUNNER_TEMP/continuant.tgz"
-          node --input-type=module -e 'import { defineMachine } from "continuant"; import { defineDurableEffect } from "continuant/effects"; if (typeof defineMachine !== "function" || typeof defineDurableEffect !== "function") throw new Error("Invalid exports");'
-          bun -e 'import { defineMachine } from "continuant"; import { defineDurableEffect } from "continuant/effects"; if (typeof defineMachine !== "function" || typeof defineDurableEffect !== "function") throw new Error("Invalid exports");'
+          node --input-type=module -e 'import { defineMachine, defineQuery } from "continuant"; import { defineDurableEffect } from "continuant/effects"; if (typeof defineMachine !== "function" || typeof defineQuery !== "function" || typeof defineDurableEffect !== "function") throw new Error("Invalid exports");'
+          bun -e 'import { defineMachine, defineQuery } from "continuant"; import { defineDurableEffect } from "continuant/effects"; if (typeof defineMachine !== "function" || typeof defineQuery !== "function" || typeof defineDurableEffect !== "function") throw new Error("Invalid exports");'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: npm-package
