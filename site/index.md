@@ -90,6 +90,14 @@ Sending `reject` after approval throws a `ContinuantError` with code `STATE`. Th
 
 Continuant infers types from the callbacks: input, row identity, available events, and the destination state.
 
+## State values and hierarchy
+
+States may be strings, enums, or objects. The `states` array defines ascending rank, independently of numeric enum values. Events may stay at their source rank or advance to a later state; backward edges fail at definition time. Events still declare the permitted transitions.
+
+Ordinary objects and arrays match by contents, including after storage reloads them. Field insertion order does not matter. State values are borrowed and must remain immutable. Native runtime objects such as dates, maps, sets, URLs, and buffers use reference identity, as do functions and symbols.
+
+For creation, import `absent` from `continuant` and declare `from: [absent]`. `null` and `undefined` may be actual state values. When `null` is not declared, `[null]` also denotes creation. See the [state reference](https://github.com/elcharitas/continuant/blob/main/skills/continuant/references/machines.md#ordered-state-values) for an object-state example.
+
 ## Application input
 
 Input has no required shape. A machine can accept business values, dependencies, a transaction, or no input at all. The quickstart closes over its Map and passes no storage handle.
@@ -245,7 +253,7 @@ Supply exactly one of `machine` or `input`. Direct invocation does not read or c
 | `machine.send` | Execute a command using your context. |
 | `machine.query` | Run a configured named query with its validation and checks. |
 | `machine.graph.next` | Look up an allowed destination. Does not authorize or execute a transition. |
-| `create` | Persist a new row for an event with `from: [null]`. |
+| `create` | Persist a new row for an event with `from: [absent]`. |
 | `onTransitionSuccess` | Receive successful transition facts, parsed input, and requested effect names. |
 | `audit` | Persist an application-defined audit entry. |
 | `defineDurableEffect` | Define effect storage, input validation, provider execution, and recovery. |

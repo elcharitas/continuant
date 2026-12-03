@@ -5,6 +5,25 @@ import { dirname, join, resolve } from "node:path";
 type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
+		name: "allow backward state edges",
+		file: "machine.ts",
+		before: "if ((sourceRank as number) > (rank(rule.to) as number))",
+		after: "if (false)",
+	},
+	{
+		name: "validate object results by reference",
+		file: "machine.ts",
+		before: "!equalState(Reflect.get(value, stateKey), to)",
+		after: "!Object.is(Reflect.get(value, stateKey), to)",
+	},
+	{
+		name: "treat undefined destinations as missing",
+		file: "machine.ts",
+		before: "if (!edges?.has(event))",
+		after: "if (destination === undefined)",
+	},
+
+	{
 		name: "ignore command input projection",
 		file: "machine.ts",
 		before: "rule.idempotency.input ? await rule.idempotency.input(input) : input",
@@ -27,13 +46,13 @@ const mutations: Mutation[] = [
 	{
 		name: "accept disallowed transitions",
 		file: "machine.ts",
-		before: "if (destination === undefined)",
-		after: "if (false && destination === undefined)",
+		before: "if (!edges?.has(event))",
+		after: "if (false && !edges?.has(event))",
 	},
 	{
 		name: "skip fresh idempotent source check",
 		file: "machine.ts",
-		before: "\t\t\tcheckSource(row, from, command.event, creation);",
+		before: "\t\t\tcheckSource(row, fromRank, command.event, creation);",
 		after: "\t\t\tvoid row;",
 	},
 	{
@@ -63,8 +82,8 @@ const mutations: Mutation[] = [
 	{
 		name: "accept a null state on a loaded replay row",
 		file: "machine.ts",
-		before: "rule.idempotency &&\n\t\t\trow !== undefined &&",
-		after: "rule.idempotency &&\n\t\t\tfrom !== null &&",
+		before: "rule.idempotency && row !== undefined && fromRank === undefined",
+		after: "rule.idempotency && from !== null && fromRank === undefined",
 	},
 	{
 		name: "ignore command fingerprint mismatch",
@@ -75,7 +94,7 @@ const mutations: Mutation[] = [
 	{
 		name: "fall through after completed command handling",
 		file: "machine.ts",
-		before: "return result as Result<Row, StateKey, To[E]>;",
+		before: "return result as unknown as Result<Row, StateKey, To[E]>;",
 		after: "void result;",
 	},
 	{
@@ -177,7 +196,7 @@ const mutations: Mutation[] = [
 	{
 		name: "accept an incorrect saved destination",
 		file: "machine.ts",
-		before: "Reflect.get(value, stateKey) !== to",
+		before: "!equalState(Reflect.get(value, stateKey), to)",
 		after: "false",
 	},
 	{

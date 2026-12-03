@@ -57,6 +57,11 @@ use [the Continuant skill](skills/continuant/SKILL.md) and its relevant referenc
 - Propagate failures. The caller owns storage consistency. Database transactions
   must roll back failures and await commit before returning success. Continuant
   does not start or commit database transactions.
+- Accept application-defined state values and match ordinary objects and arrays by contents.
+  Native runtime objects use reference identity.
+  Declaration order defines rank; reject backward edges at definition time.
+  Preserve self transitions, enum inference, and null/undefined state values.
+  Use the exported `absent` marker when null is itself a declared state.
 - Keep `graph.next` a static lookup. It does not authorize or execute a transition.
 
 ## Durable effects

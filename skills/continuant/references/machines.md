@@ -82,3 +82,45 @@ queries: {
 ```
 
 The result and predicate parameters remain inferred. Add the input, actor, or access fields to that boundary only when the reader uses them.
+
+## Ordered state values
+
+`states` accepts application-defined values, including strings, numeric or string enums, and objects. Array order defines the hierarchy. An event may stay at its source rank or advance to a later rank. A declaration that moves backward fails when the machine is defined. Events still declare every permitted edge; ordering does not create transitions.
+
+Numeric enum values do not set rank. With `states: [Status.Pending, Status.Approved]`, `Pending` precedes `Approved` even if its numeric value is larger.
+
+Ordinary objects match by contents, so a row reloaded with `{ phase: "pending" }` matches a separately declared object with the same fields. Field insertion order does not matter. Nested arrays and cyclic data also match by contents. Native runtime objects such as dates, maps, sets, URLs, and buffers use reference identity, as do functions and symbols. Treat declared state values and borrowed row states as immutable. Duplicate ordinary data states are rejected by contents; native runtime objects are duplicates only when they are the same reference.
+
+```ts
+import { defineMachine } from "continuant";
+
+type Status = { phase: "pending" } | { phase: "approved" };
+const rows = new Map<string, { id: string; status: Status }>();
+rows.set("42", { id: "42", status: { phase: "pending" } });
+
+const reviews = defineMachine({
+  name: "review",
+  key: "id",
+  state: "status",
+  states: [{ phase: "pending" }, { phase: "approved" }],
+  lock: ({ id }: { id: string }) => rows.get(id),
+  save: ({ id, to }) => {
+    const row = { id, status: to };
+    rows.set(id, row);
+    return row;
+  },
+  events: {
+    approve: {
+      from: [{ phase: "pending" }],
+      to: { phase: "approved" },
+    },
+  },
+});
+
+await reviews.send({ id: "42", event: "approve", actor: { id: "reviewer" } });
+```
+
+Import `absent` from `continuant` and use `from: [absent]` for creation. `null` and `undefined` can be ordinary declared states. When `null` is not declared, `from: [null]` also denotes creation; when it is declared, `[null]` means that actual state and creation uses `[absent]`. Both creation forms require `create`. `graph.next` uses the same state matching and remains a static lookup.
+
+
+`graph.next` returns `undefined` for a missing edge or an actual `undefined` destination. Use `send` to execute and enforce the declared transition.

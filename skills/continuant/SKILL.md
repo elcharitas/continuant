@@ -29,6 +29,7 @@ After adoption, review what disappeared as well as what passes. Retain condition
 
 ## Keep the machine in control
 
+- State values may be strings, enums, or objects. Declaration order defines ascending rank; events may remain at the same rank or advance. Backward edges fail at definition time. Ordinary objects and arrays match by contents; native runtime objects use identity. Use `absent` for creation when `null` is a declared state.
 - Define transitions with `defineMachine({ ... })` and execute them with `machine.send({ id, event, actor, input })`.
 - Show definition fields explicitly in examples.
 - Start with inferred factory calls. Supply types at data boundaries such as `lock`, effect `input`, or the audit entry hook. Do not repeat inferred types across callbacks or default to a long machine generic signature. Report an inference failure rather than hiding it with casts.

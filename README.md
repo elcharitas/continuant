@@ -33,6 +33,8 @@ const row = await reviews.send({
 // row.status is inferred as "approved".
 ```
 
+State values may be strings, enums, or objects. Their declaration order defines the hierarchy: events may stay at the same rank or advance, and backward edges are rejected. Ordinary objects and arrays match by contents; native runtime objects use identity.
+
 Use `authorize`, `guard`, and `ensures` to define business requirements. Declare external work through `continuant/effects`.
 
 `input` is application-defined and optional. Its parser returns the value shared by lifecycle callbacks. It can contain business values, dependencies, or a transaction if needed. No storage handle is required. For database transactions, your application owns locking, rollback, and commit.

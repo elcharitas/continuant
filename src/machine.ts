@@ -11,9 +11,12 @@ import {
 import { ContinuantError, InvariantError, QueryInvariantError } from "./errors.js";
 import { fingerprint } from "./fingerprint.js";
 import { machineLifecycle } from "./lifecycle.js";
-/**
- * A callback result that can be returned directly or awaited.
- */
+import { equalState } from "./state-equal.js";
+/** Explicit source for creating an absent entity. */
+export const absent = Symbol("continuant.absent");
+type Absent<State> = null extends State ? typeof absent : null | typeof absent;
+
+/** A callback result that can be returned directly or awaited. */
 export type Awaitable<T> = T | PromiseLike<T>;
 /**
  * Application identity supplied with a command.
@@ -242,13 +245,12 @@ export type Idempotency<Row, Input, Id> = {
  * Persist patch and related business writes through application-owned persistence.
  * Return undefined on conflict; otherwise return the destination row.
  */
-export type SaveContext<
+export type SaveContext<Row, Id, State, Input = unknown, Event extends string = string> = Context<
 	Row,
+	Input,
 	Id,
-	State extends string,
-	Input = unknown,
-	Event extends string = string,
-> = Context<Row, Input, Id, State> & {
+	State
+> & {
 	/**
 	 * Name of the event requested by the command.
 	 */
@@ -267,9 +269,9 @@ export type TransitionSuccessContext<
 	Row,
 	Input,
 	Id,
-	State extends string,
+	State,
 	Effects extends string = string,
-> = Context<Row, Input, Id, State, State | null> & {
+> = Context<Row, Input, Id, State, State | Absent<State>> & {
 	readonly effects: readonly Effects[];
 };
 
@@ -278,7 +280,7 @@ type DispatchRequirement<
 	Row,
 	Input,
 	Id,
-	State extends string,
+	State,
 	Effects extends string,
 > =
 	| {
@@ -293,7 +295,7 @@ type DispatchRequirement<
  * Input has no imposed shape or storage requirement.
  * Before creation, row is undefined and from is null.
  */
-export interface Context<Row, Input, Id, State extends string, From extends State | null = State> {
+export interface Context<Row, Input, Id, State, From extends State | Absent<State> = State> {
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -315,7 +317,7 @@ export interface Context<Row, Input, Id, State extends string, From extends Stat
 	 */
 	readonly event: string;
 	/**
-	 * Loaded source state, or null when the entity is absent.
+	 * Loaded source state, or the creation marker when the entity is absent.
 	 */
 	readonly from: From;
 	/**
@@ -332,16 +334,16 @@ export interface Context<Row, Input, Id, State extends string, From extends Stat
 	readonly idempotency?: IdempotencyContext;
 }
 
-// Correlate an absent row with its null source for narrowing.
-type PhaseContext<Row, Input, Id, State extends string, From extends State | null> = [
-	From,
-] extends [null]
-	? Context<undefined, Input, Id, State, null>
-	: null extends From
-		?
-				| Context<undefined, Input, Id, State, null>
-				| Context<Row, Input, Id, State, Exclude<From, null>>
-		: Context<Row, Input, Id, State, From>;
+// Correlate an absent row with its creation source for narrowing.
+type PhaseContext<Row, Input, Id, State, From extends State | Absent<State>> = [From] extends [
+	Absent<State>,
+]
+	? Context<undefined, Input, Id, State, From>
+	: [Extract<From, Absent<State>>] extends [never]
+		? Context<Row, Input, Id, State, From>
+		:
+				| Context<undefined, Input, Id, State, Extract<From, Absent<State>>>
+				| Context<Row, Input, Id, State, Exclude<From, Absent<State>>>;
 
 /**
  * Application-defined audit entry persisted through application-owned persistence.
@@ -386,13 +388,13 @@ export type ObservationContext<Input, Id> = {
  * Full context for inserting a missing entity and related writes.
  * Return undefined on conflict or the new destination row on success.
  */
-export type CreateContext<Row, Input, Id, State extends string> = Context<
-	undefined,
+export type CreateContext<
+	Row,
 	Input,
 	Id,
 	State,
-	null
-> & {
+	Source extends Absent<State> = Absent<State>,
+> = Context<undefined, Input, Id, State, Source> & {
 	/**
 	 * Business-field updates from the event patch builder, if configured.
 	 */
@@ -416,9 +418,9 @@ export type EnsuresContext<
 	Row,
 	Input,
 	Id,
-	State extends string,
+	State,
 	Observation,
-	From extends State | null = State,
+	From extends State | Absent<State> = State,
 > = Omit<Context<Row, Input, Id, State, From>, "row"> & {
 	/**
 	 * Saved destination row validated against command identity and state.
@@ -443,15 +445,15 @@ export type Rule<
 	Row,
 	Input,
 	Id,
-	State extends string,
+	State,
 	Protected extends keyof Row = never,
-	From extends State | null = State,
+	From extends State | Absent<State> = State,
 	To extends State = State,
 	Observation = never,
 	StateKey extends keyof Row = never,
 > = {
 	/**
-	 * Allowed source states. Use [null] for creation events.
+	 * Allowed source states. Use [absent] for creation events.
 	 */
 	readonly from: readonly From[];
 	/**
@@ -805,10 +807,10 @@ type QueryOnly<
 };
 
 type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K in Key]: State }>;
-type Sources<State extends string> = Record<string, readonly State[] | readonly [null]>;
-type Destinations<State extends string> = Record<string, State>;
+type Sources<State> = Record<string, readonly State[] | readonly [Absent<State>]>;
+type Destinations<State> = Record<string, State>;
 
-type PersistedContext<Row, Input, Id, State extends string, From extends State | null> = Omit<
+type PersistedContext<Row, Input, Id, State, From extends State | Absent<State>> = Omit<
 	Context<Row, Input, Id, State, From>,
 	"row"
 > & { readonly row: Readonly<Row> };
@@ -828,7 +830,7 @@ type RoutedCommand<
 	Row extends object,
 	Schema,
 	StateKey extends keyof Row,
-	State extends string,
+	State,
 	From extends Sources<State>,
 	To extends Destinations<State>,
 	Entry,
@@ -855,10 +857,10 @@ type EventRule<
 	Row,
 	Input,
 	Id,
-	State extends string,
+	State,
 	Protected extends keyof Row,
 	StateKey extends keyof Row,
-	From extends readonly (State | null)[],
+	From extends readonly (State | Absent<State>)[],
 	To extends State,
 	Observation,
 	Observed extends boolean,
@@ -893,7 +895,7 @@ type EventRule<
 			Input,
 			Id,
 			State,
-			Enabled extends true ? State | Extract<From[number], null> : From[number]
+			Enabled extends true ? State | Extract<From[number], Absent<State>> : From[number]
 		>,
 	) => Awaitable<void>;
 	/**
@@ -906,13 +908,13 @@ type EventRule<
 		Id,
 		State,
 		Protected,
-		Enabled extends true ? State | Extract<From[number], null> : From[number],
+		Enabled extends true ? State | Extract<From[number], Absent<State>> : From[number],
 		To,
 		Observation,
 		StateKey
 	>["effects"];
 	/**
-	 * Allowed sources; [null] declares creation and requires create.
+	 * Allowed sources; [absent] declares creation and requires create.
 	 */
 	readonly from: From;
 	/**
@@ -945,7 +947,7 @@ type Definition<
 	Schema,
 	Key extends keyof Row & string,
 	StateKey extends keyof Row & string,
-	State extends Extract<Row[StateKey], string>,
+	State,
 	From extends Sources<State>,
 	To extends Destinations<State>,
 	Entry,
@@ -969,7 +971,7 @@ type Definition<
 	 */
 	readonly state: StateKey;
 	/**
-	 * Nonempty, unique state names accepted by this machine.
+	 * Nonempty, unique state values in ascending hierarchy order.
 	 */
 	readonly states: readonly State[];
 	/**
@@ -997,11 +999,17 @@ type Definition<
 	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
 	/**
 	 * Insert a missing entity and related writes using application-owned persistence.
-	 * Required when an event has [null] as its source.
+	 * Required when an event declares creation from absence.
 	 * @param context Missing entity context, destination, and initial patch.
 	 */
 	readonly create?: (
-		context: CreateContext<NoInfer<Row>, OutputOf<Schema>, Id, State>,
+		context: CreateContext<
+			NoInfer<Row>,
+			OutputOf<Schema>,
+			Id,
+			State,
+			Extract<NoInfer<From[keyof From][number]>, Absent<State>>
+		>,
 	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
 	/**
 	 * Schema or parser for commands. Parsing precedes storage access.
@@ -1040,7 +1048,7 @@ type Definition<
 			OutputOf<Schema>,
 			Id,
 			State,
-			State | Extract<NoInfer<From[keyof From][number]>, null>
+			State | Extract<NoInfer<From[keyof From][number]>, Absent<State>>
 		>,
 	) => Awaitable<void>;
 	/**
@@ -1053,7 +1061,7 @@ type Definition<
 			OutputOf<Schema>,
 			Id,
 			State,
-			State | Extract<NoInfer<From[keyof From][number]>, null>
+			State | Extract<NoInfer<From[keyof From][number]>, Absent<State>>
 		>,
 	) => Awaitable<void>;
 	/**
@@ -1121,7 +1129,7 @@ type Definition<
 						Id,
 						State,
 						Enabled extends true
-							? State | Extract<NoInfer<From>[E & keyof From][number], null>
+							? State | Extract<NoInfer<From>[E & keyof From][number], Absent<State>>
 							: NoInfer<From>[E & keyof From][number]
 					>,
 					"row" | "to"
@@ -1182,18 +1190,25 @@ type Definition<
 };
 
 // Only declared absence events make creation mandatory.
-type CreationRequirement<Row, Input, Id, State extends string, From extends Sources<State>> =
-	null extends NoInfer<From[keyof From][number]>
-		? {
-				/**
-				 * Insert the missing entity and related writes through application-owned persistence.
-				 * @param context Creation identity, input, destination, and patch.
-				 */
-				readonly create: (
-					context: CreateContext<NoInfer<Row>, Input, Id, State>,
-				) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
-			}
-		: unknown;
+type CreationRequirement<Row, Input, Id, State, From extends Sources<State>> = [
+	Extract<NoInfer<From[keyof From][number]>, Absent<State>>,
+] extends [never]
+	? unknown
+	: {
+			/**
+			 * Insert the missing entity and related writes through application-owned persistence.
+			 * @param context Creation identity, input, destination, and patch.
+			 */
+			readonly create: (
+				context: CreateContext<
+					NoInfer<Row>,
+					Input,
+					Id,
+					State,
+					Extract<NoInfer<From[keyof From][number]>, Absent<State>>
+				>,
+			) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
+		};
 
 /**
  * Inferred command, result, and navigation contracts of a lifecycle machine.
@@ -1204,7 +1219,7 @@ export type Machine<
 	Row extends object,
 	Schema,
 	StateKey extends keyof Row,
-	State extends string,
+	State,
 	From extends Sources<State>,
 	To extends Destinations<State>,
 	Entry,
@@ -1247,7 +1262,7 @@ export type Machine<
 		 * @param event Event name to look up without executing callbacks.
 		 */
 		readonly next: (
-			state: State | Extract<From[keyof From][number], null>,
+			state: State | Extract<From[keyof From][number], Absent<State>>,
 			event: Extract<keyof From & keyof To, string>,
 		) => State | undefined;
 	};
@@ -1446,10 +1461,7 @@ export function defineMachine<
 	Schema = undefined,
 	const Key extends keyof Row & string = keyof Row & string,
 	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
-		Row[StateKey],
-		string
-	>[],
+	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
@@ -1510,10 +1522,7 @@ export function defineMachine<
 	Schema = undefined,
 	const Key extends keyof Row & string = keyof Row & string,
 	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
-		Row[StateKey],
-		string
-	>[],
+	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
@@ -1572,10 +1581,7 @@ export function defineMachine<
 	Schema = undefined,
 	const Key extends keyof Row & string = keyof Row & string,
 	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
-		Row[StateKey],
-		string
-	>[],
+	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
@@ -1636,10 +1642,7 @@ export function defineMachine<
 	Schema = undefined,
 	const Key extends keyof Row & string = keyof Row & string,
 	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
-		Row[StateKey],
-		string
-	>[],
+	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
@@ -1696,10 +1699,7 @@ export function defineMachine<
 	Schema = undefined,
 	const Key extends keyof Row & string = keyof Row & string,
 	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends readonly Extract<Row[StateKey], string>[] = readonly Extract<
-		Row[StateKey],
-		string
-	>[],
+	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
 	Entry = never,
@@ -1781,26 +1781,46 @@ export function defineMachine<
 	type State = States[number];
 	type Input = OutputOf<Schema>;
 	type Event = Extract<keyof From & keyof To, string>;
-	type RuntimeContext = PhaseContext<Row, Input, Id, State, State | null>;
+	type RuntimeContext = PhaseContext<Row, Input, Id, State, State | Absent<State>>;
 	type RuntimeRule = Omit<
-		Rule<Row, Input, Id, State, Key | StateKey, State | null, State, Observation, StateKey>,
+		Rule<
+			Row,
+			Input,
+			Id,
+			State,
+			Key | StateKey,
+			State | Absent<State>,
+			State,
+			Observation,
+			StateKey
+		>,
 		"effects"
 	> & { readonly effects?: readonly RuntimeEffectBinding<never, Input>[] };
 	const stateKey = definition.state;
 	const idKey = definition.key;
-	const validStates = new Set<string>(definition.states);
-	if (
-		!definition.name ||
-		validStates.size === 0 ||
-		validStates.size !== definition.states.length ||
-		Object.is(stateKey, idKey) ||
-		definition.states.some((state) => typeof state !== "string")
-	) {
+	const ranks = new Map<unknown, number>();
+	const objects: [object, number][] = [];
+	const negativeZero = Symbol();
+	const key = (state: unknown) => (Object.is(state, -0) ? negativeZero : state);
+	function rank(state: unknown): number | undefined {
+		const direct = ranks.get(key(state));
+		if (direct !== undefined || state === null || typeof state !== "object") return direct;
+		for (const [value, index] of objects) if (equalState(value, state)) return index;
+		return undefined;
+	}
+	for (const [index, state] of definition.states.entries()) {
+		if (state === absent || rank(state) !== undefined)
+			throw new ContinuantError("DEFINITION", "States must be unique and cannot use absent");
+		ranks.set(key(state), index);
+		if (state !== null && typeof state === "object") objects.push([state, index]);
+	}
+	const isCreation = (state: unknown) =>
+		state === absent || (state === null && rank(null) === undefined);
+	if (!definition.name || ranks.size === 0 || Object.is(stateKey, idKey))
 		throw new ContinuantError(
 			"DEFINITION",
-			"States must be nonempty and unique; key and state must differ",
+			"States must be nonempty; key and state must differ",
 		);
-	}
 	const observe = definition.observe;
 	if (observe !== undefined && typeof observe !== "function")
 		throw new ContinuantError("DEFINITION", "observe must be a function");
@@ -1837,32 +1857,42 @@ export function defineMachine<
 			readonly observed: boolean;
 		}
 	>();
-	const graph = new Map<State | null, Map<string, State>>();
-	for (const state of definition.states) graph.set(state, new Map());
-	graph.set(null, new Map());
+	const graph = new Map<number, Map<string, State>>();
+	for (const index of ranks.values()) graph.set(index, new Map());
+	graph.set(-1, new Map());
 	for (const event of Object.keys(definition.events)) {
-		const rule = definition.events[event] as RuntimeRule | undefined;
+		const rule = definition.events[event] as unknown as RuntimeRule | undefined;
 		if (
 			!rule ||
-			!validStates.has(rule.to) ||
+			!Object.hasOwn(rule, "to") ||
+			rank(rule.to) === undefined ||
 			!Array.isArray(rule.from) ||
 			rule.from.length === 0
 		)
 			throw new ContinuantError("DEFINITION", `Invalid transition: ${event}`);
-		const sources = new Set<State | null>();
+		const sources = new Set<number>();
 		for (const from of rule.from) {
+			const sourceRank = isCreation(from) ? -1 : rank(from);
 			if (
-				(from === null
+				(isCreation(from)
 					? !definition.create || rule.from.length !== 1
-					: !validStates.has(from)) ||
-				sources.has(from)
+					: sourceRank === undefined) ||
+				sources.has(sourceRank as number)
 			)
 				throw new ContinuantError("DEFINITION", `Invalid source state: ${event}`);
-			sources.add(from);
-			graph.get(from)?.set(event, rule.to);
+			if ((sourceRank as number) > (rank(rule.to) as number))
+				throw new ContinuantError(
+					"DEFINITION",
+					`Transition moves backward in state order: ${event}`,
+				);
+			if (from !== null && typeof from === "object") ranks.set(from, sourceRank as number);
+			sources.add(sourceRank as number);
+			graph.get(sourceRank as number)?.set(event, rule.to);
 		}
 		if (Object.hasOwn(rule, "replay"))
 			throw new ContinuantError("DEFINITION", "Use idempotency instead of replay");
+		if (rule.to !== null && typeof rule.to === "object")
+			ranks.set(rule.to, rank(rule.to) as number);
 		const policy = rule.idempotency;
 		if (
 			policy !== undefined &&
@@ -1932,10 +1962,10 @@ export function defineMachine<
 	const name = definition.name;
 	// Static navigation skips authorization, guards, and persistence.
 	function next(
-		state: State | Extract<From[keyof From][number], null>,
+		state: State | Extract<From[keyof From][number], Absent<State>>,
 		event: Event,
 	): State | undefined {
-		return graph.get(state)?.get(event);
+		return graph.get(isCreation(state) ? -1 : (rank(state) as number))?.get(event);
 	}
 	function verify<Value>(
 		rules: readonly (readonly [string, (context: Value) => boolean])[],
@@ -1974,7 +2004,8 @@ export function defineMachine<
 			typeof value !== "object" ||
 			!Object.hasOwn(value, stateKey) ||
 			!Object.hasOwn(value, idKey) ||
-			Reflect.get(value, stateKey) !== to ||
+			rank(to) === undefined ||
+			!equalState(Reflect.get(value, stateKey), to) ||
 			!Object.is(Reflect.get(value, idKey), id)
 		)
 			throw new ContinuantError(
@@ -1984,16 +2015,17 @@ export function defineMachine<
 	}
 	function checkSource(
 		row: Readonly<Row> | undefined,
-		from: State | null,
+		fromRank: number | undefined,
 		event: Event,
 		creation: boolean,
 	) {
 		if (creation && row !== undefined)
 			throw new ContinuantError("CONFLICT", "Entity already exists");
-		const destination = graph.get(from)?.get(event);
-		if (destination === undefined)
+		const edges = graph.get(fromRank as number);
+		const destination = edges?.get(event);
+		if (!edges?.has(event))
 			throw new ContinuantError("STATE", "Event is not allowed from the current state");
-		return destination;
+		return destination as State;
 	}
 	async function prepareEffects(rule: RuntimeRule, context: RuntimeContext, replay = false) {
 		for (const [index, binding] of (rule.effects ?? []).entries()) {
@@ -2062,7 +2094,7 @@ export function defineMachine<
 		if (scope) await scope({ input, actor: command.actor, id: command.id });
 		// The caller owns storage coordination and consistency.
 		const row = await lock({ input, id: command.id });
-		const creation = rule.from[0] === null;
+		const creation = isCreation(rule.from[0]);
 		if (!creation && row === undefined)
 			throw new ContinuantError("NOT_FOUND", "Entity not found");
 		if (
@@ -2072,15 +2104,15 @@ export function defineMachine<
 				!Object.is(Reflect.get(row, idKey), command.id))
 		)
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid entity");
-		const from = row === undefined ? null : (Reflect.get(row, stateKey) as State);
+		const from =
+			row === undefined
+				? (rule.from[0] as Absent<State>)
+				: (Reflect.get(row, stateKey) as State);
 
-		if (
-			rule.idempotency &&
-			row !== undefined &&
-			(typeof from !== "string" || !validStates.has(from))
-		)
+		const fromRank = row === undefined ? -1 : rank(from);
+		if (rule.idempotency && row !== undefined && fromRank === undefined)
 			throw new ContinuantError("CONFLICT", "Lock returned an invalid state");
-		const to = rule.idempotency ? rule.to : checkSource(row, from, command.event, creation);
+		const to = rule.idempotency ? rule.to : checkSource(row, fromRank, command.event, creation);
 		const context: RuntimeContext = {
 			id: command.id,
 			row: row as RuntimeContext["row"],
@@ -2139,9 +2171,9 @@ export function defineMachine<
 				const replayContext = { ...context, row: result } as RuntimeContext;
 				await prepareEffects(rule, replayContext, true);
 				success.context = replayContext;
-				return result as Result<Row, StateKey, To[E]>;
+				return result as unknown as Result<Row, StateKey, To[E]>;
 			}
-			checkSource(row, from, command.event, creation);
+			checkSource(row, fromRank, command.event, creation);
 		}
 		const observationContext = rule.observed
 			? {
@@ -2169,17 +2201,17 @@ export function defineMachine<
 					throw new ContinuantError("PATCH", "Patch contains a protected field");
 			}
 		const updated =
-			from === null
+			row === undefined
 				? await create?.({
 						...context,
 						row: undefined,
-						from: null,
+						from: from as Extract<NoInfer<From[keyof From][number]>, Absent<State>>,
 						patch: patch as Patch<Row> | undefined,
 					})
 				: await save({
 						id: command.id,
 						row: row as Readonly<Row>,
-						from,
+						from: from as State,
 						to,
 						patch: patch as Patch<Row> | undefined,
 						input,
@@ -2228,7 +2260,7 @@ export function defineMachine<
 						input,
 						actor: command.actor,
 						event: command.event,
-						from,
+						from: from as State,
 						to,
 						now: context.now,
 						before: before as Observation,

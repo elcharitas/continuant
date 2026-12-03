@@ -9,7 +9,7 @@ import type {
 	SaveContext,
 	StandardSchema,
 } from "../src/index.js";
-import { defineMachine } from "../src/index.js";
+import { absent, defineMachine } from "../src/index.js";
 
 type Row = { id: string; status: string; count: number; reviewer: string };
 type Connection = { read(id: string): Row | undefined; write(row: Row): Row };
@@ -120,7 +120,7 @@ plain.send({ id: "one", event: "finish", actor, input: 2 });
 plain.send({ id: "one", event: "finish", actor, input: "2" });
 // @ts-expect-error Audit builders require an audit hook.
 plain.send({ id: "one", event: "finish", actor, input: 2, auditEntry: () => "entry" });
-const absent = defineMachine({
+const noInput = defineMachine({
 	name: "absent",
 	key: "id",
 	state: "status",
@@ -133,11 +133,11 @@ const absent = defineMachine({
 	},
 	events: { finish: { from: ["pending"], to: "done" } },
 });
-absent.send({ id: "one", event: "finish", actor });
+noInput.send({ id: "one", event: "finish", actor });
 // @ts-expect-error Machines without an input definition have no input contract.
-absent.send({ id: "one", event: "finish", actor, input: connection });
+noInput.send({ id: "one", event: "finish", actor, input: connection });
 // @ts-expect-error No standalone transaction field is accepted.
-absent.send({ id: "one", event: "finish", actor, tx: connection });
+noInput.send({ id: "one", event: "finish", actor, tx: connection });
 
 // Explicit contexts remain available and extendable.
 interface Extended extends Context<Row, number, string, "pending" | "done"> {
@@ -513,3 +513,86 @@ effect.send({ id: "one", machine: readers });
 effect.prepare({ id: "one", input: { orderId: "one", count: 1 } });
 // @ts-expect-error Effects have no public run method.
 effect.run("one");
+
+// State types and event destinations retain their author-defined shape.
+enum NumericState {
+	Pending = 50,
+	Approved = 10,
+}
+const numericStates = defineMachine({
+	name: "numeric-states",
+	key: "id",
+	state: "status",
+	states: [NumericState.Pending, NumericState.Approved],
+	lock: ({ id }: { id: string }) => ({ id, status: NumericState.Pending as NumericState }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: { approve: { from: [NumericState.Pending], to: NumericState.Approved } },
+});
+async function numericStateTypes() {
+	const row = await numericStates.send({ id: "one", event: "approve", actor });
+	const approved: NumericState.Approved = row.status;
+	void approved;
+	// @ts-expect-error State membership remains typed.
+	numericStates.graph.next("pending", "approve");
+}
+void numericStateTypes;
+type ObjectState = { phase: "pending" } | { phase: "done"; result: true };
+const objectStates = defineMachine({
+	name: "object-states",
+	key: "id",
+	state: "status",
+	states: [{ phase: "pending" }, { phase: "done", result: true }],
+	lock: ({ id }: { id: string }) => ({ id, status: { phase: "pending" } as ObjectState }),
+	save: ({ row, to }) => ({ ...row, status: { ...to } }),
+	events: { finish: { from: [{ phase: "pending" }], to: { phase: "done", result: true } } },
+});
+async function objectStateTypes() {
+	const row = await objectStates.send({ id: "one", event: "finish", actor });
+	const phase: "done" = row.status.phase;
+	const result: true = row.status.result;
+	void phase;
+	void result;
+	// @ts-expect-error Undeclared object states are rejected.
+	objectStates.graph.next({ phase: "missing" }, "finish");
+}
+void objectStateTypes;
+const nullStates = defineMachine({
+	name: "null-states",
+	key: "id",
+	state: "status",
+	states: [null, undefined, true],
+	lock: ({ id }: { id: string }) => ({ id, status: null as null | undefined | boolean }),
+	save: ({ row, to }) => ({ ...row, status: to }),
+	events: {
+		finish: {
+			from: [null],
+			to: undefined,
+			guard: ({ row, from }) => {
+				const id: string = row.id;
+				const source: null = from;
+				void id;
+				void source;
+			},
+		},
+	},
+});
+void nullStates;
+
+const explicitCreationState = defineMachine({
+	name: "explicit-creation-state",
+	key: "id",
+	state: "status",
+	states: [null, true],
+	lock: ({ id: _id }: { id: string }) =>
+		undefined as { id: string; status: null | boolean } | undefined,
+	create: ({ id, to, from, row }) => {
+		const source: typeof absent = from;
+		const missing: undefined = row;
+		void source;
+		void missing;
+		return { id, status: to };
+	},
+	save: ({ row }) => row,
+	events: { open: { from: [absent], to: null } },
+});
+void explicitCreationState;

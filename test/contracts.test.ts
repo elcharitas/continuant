@@ -31,7 +31,10 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			for (let event = 0; event < events.length; event++) {
 				at(relation, 0)[event] = true;
 				definitions[at(events, event)] = {
-					from: states.filter((_, source) => at(at(relation, source), event)),
+					from: states.filter(
+						(_, source) =>
+							source <= at(destinations, event) && at(at(relation, source), event),
+					),
 					to: at(states, at(destinations, event)),
 				};
 			}
@@ -72,7 +75,11 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 				const event = random(events.length);
 				const allowed = random(5) !== 0;
 				const valid = random(7) !== 0;
-				const expected = at(at(relation, source), event) && allowed && valid;
+				const expected =
+					source <= at(destinations, event) &&
+					at(at(relation, source), event) &&
+					allowed &&
+					valid;
 				let result: Awaited<ReturnType<typeof machine.send>> | undefined;
 				let failure: unknown;
 				try {
