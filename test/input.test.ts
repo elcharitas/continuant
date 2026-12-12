@@ -146,23 +146,19 @@ test("idempotency projections exclude resources and still detect business change
 	expect(writes).toBe(1);
 });
 
-test("Standard Schema validates before the lifecycle and preserves returned references", async () => {
+test("async input callbacks validate before loading and preserve references", async () => {
 	const input = { label: "parsed" };
 	const calls: string[] = [];
-	const schema = {
-		"~standard": {
-			version: 1 as const,
-			vendor: "test",
-			validate: async (raw: unknown) =>
-				raw === "valid" ? { value: input } : { issues: ["invalid"] },
-		},
-	};
+	const failure = new Error("Invalid input");
 	const machine = defineMachine({
 		name: "schema",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		input: schema,
+		input: async (raw: string) => {
+			if (raw !== "valid") throw failure;
+			return input;
+		},
 		lock: ({ id, input: parsed }: { id: string; input: typeof input }) => {
 			calls.push("lock");
 			expect(parsed).toBe(input);
@@ -172,9 +168,7 @@ test("Standard Schema validates before the lifecycle and preserves returned refe
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	const command = { id: "one", event: "finish" as const, actor: { id: "user" } };
-	await expect(machine.send({ ...command, input: "invalid" })).rejects.toMatchObject({
-		code: "INPUT",
-	});
+	await expect(machine.send({ ...command, input: "invalid" })).rejects.toBe(failure);
 	expect(calls).toEqual([]);
 	await machine.send({ ...command, input: "valid" });
 	expect(calls).toEqual(["lock"]);
@@ -239,4 +233,36 @@ test("durable effects can bind to a machine that accepts no input", async () => 
 	await machine.send({ id: "one", event: "request", actor: { id: "user" } });
 	expect(await effect.send({ id: "one", machine })).toMatchObject({ status: "settled" });
 	expect(row.status).toBe("done");
+});
+
+test("input definitions accept callbacks and reject parser objects", () => {
+	const unsafe = defineMachine as unknown as (definition: unknown) => unknown;
+	const invalid = [
+		{ parse: (value: unknown) => value },
+		{ "~standard": { version: 1, vendor: "test", validate: (value: unknown) => ({ value }) } },
+		{ static: { amount: 1 } },
+		null,
+		"input",
+		1,
+	];
+	for (const input of invalid) {
+		expect(() =>
+			unsafe({
+				name: "callback-only",
+				key: "id",
+				state: "status",
+				states: ["pending"],
+				input,
+				lock: () => ({ id: "one", status: "pending" }),
+				save: () => undefined,
+				events: { refresh: { from: ["pending"], to: "pending" } },
+			}),
+		).toThrow("Input must be a callback");
+		expect(() =>
+			unsafe({
+				name: "callback-only-query",
+				queries: { find: { input, read: () => true } },
+			}),
+		).toThrow("Input must be a callback");
+	}
 });

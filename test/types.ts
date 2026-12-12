@@ -5,9 +5,9 @@ import { defineDurableEffect } from "../src/effects.js";
 import type {
 	AuditContext,
 	Context,
+	QueryAuthorizationContext,
 	QueryContext,
 	SaveContext,
-	StandardSchema,
 } from "../src/index.js";
 import { absent, defineMachine, defineQuery } from "../src/index.js";
 
@@ -30,7 +30,9 @@ const machine = defineMachine({
 		const count: number = input.count;
 		void count;
 	},
-	authorize: ({ input, row }) => {
+	authorize: ({ input, row, event }) => {
+		const name: "approve" | "reject" = event;
+		void name;
 		void input.connection;
 		void row?.count;
 	},
@@ -43,7 +45,9 @@ const machine = defineMachine({
 		void native;
 		void id;
 	},
-	onTransitionSuccess: ({ input, row }) => {
+	onTransitionSuccess: ({ input, row, event }) => {
+		const name: "approve" | "reject" = event;
+		void name;
 		void input.count;
 		void row.count;
 	},
@@ -53,7 +57,9 @@ const machine = defineMachine({
 			to: "approved",
 			idempotency: {
 				input: (input) => ({ count: input.count }),
-				identify: ({ key, fingerprint, input }) => {
+				identify: ({ key, fingerprint, input, event }) => {
+					const name: "approve" = event;
+					void name;
 					const native: Connection = input.connection;
 					void native;
 					return { key, fingerprint, attempt: 1 };
@@ -219,14 +225,16 @@ const creation = defineMachine({
 creation.send({ id: "one", event: "open", actor, input: { amount: 1 } });
 
 // Query producers independently infer raw input, output, access, and results.
-const queryAccess = ({ actor }: { actor: { id: string } }) => ({ owner: actor.id, limit: 1 });
 const readers = defineMachine({
 	name: "readers",
 	queries: {
 		list: {
 			input: (value: { limit: string }) => Number(value.limit),
-			authorize: queryAccess,
-			read: ({ input, access }: QueryContext<number, ReturnType<typeof queryAccess>>) => [
+			authorize: ({ actor }: QueryAuthorizationContext<number>) => ({
+				owner: actor.id,
+				limit: 1,
+			}),
+			read: ({ input, access }: QueryContext<number, { owner: string; limit: number }>) => [
 				{ id: access.owner, limit: input },
 			],
 			ensures: {
@@ -319,10 +327,9 @@ const voidAuthorization = defineQuery({
 		return none;
 	},
 });
-declare const querySchema: StandardSchema<number, string>;
+const queryInput = (value: string) => Number(value);
 const schemaQuery = defineQuery({
-	input: querySchema,
-	validateInput: async (value) => Number(value),
+	input: queryInput,
 	read: ({ input, access }) => {
 		const none: undefined = access;
 		void none;
@@ -376,7 +383,7 @@ const combinedResult: Promise<string> = combinedQueries.query({
 void combinedResult;
 // @ts-expect-error The helper preserves required raw input.
 inferredQueries.query({ query: "find", actor });
-// @ts-expect-error Parsed input does not replace the schema's raw input.
+// @ts-expect-error Parsed input does not replace the callback's raw input.
 inferredQueries.query({ query: "schema", actor, input: 1 });
 defineQuery({
 	read: () => 1,
@@ -384,26 +391,25 @@ defineQuery({
 	ensures: { invalid: async () => true },
 });
 defineQuery({
-	input: (value: string) => value.length,
-	// @ts-expect-error Parser overrides must produce the declared parsed type.
-	validateInput: () => "wrong",
+	// @ts-expect-error Input accepts callbacks only.
+	input: { parse: (value: string) => value.length },
 	read: ({ input }) => input,
 });
 
-// Standard Schema keeps distinct caller and validated input contracts.
-declare const schema: StandardSchema<{ amount: number }, { amount: string }>;
+// Input callbacks preserve distinct caller and validated input types.
+const parseAmount = (value: { amount: string }) => ({ amount: Number(value.amount) });
 const schemas = defineMachine({
 	name: "schemas",
 	key: "id",
 	state: "status",
 	states: ["pending", "done"],
-	input: schema,
+	input: parseAmount,
 	lock: ({ id }: { id: string }) => ({ id, status: "pending", amount: 0 }),
 	save: ({ row, input, to }) => ({ ...row, amount: input.amount, status: to }),
 	events: { finish: { from: ["pending"], to: "done" } },
 });
 schemas.send({ id: "one", event: "finish", actor, input: { amount: "1" } });
-// @ts-expect-error Standard Schema accepts its raw input only.
+// @ts-expect-error The input callback accepts its raw input only.
 schemas.send({ id: "one", event: "finish", actor, input: { amount: 1 } });
 
 // Durable effect storage and provider inputs have independent contracts.
@@ -708,3 +714,304 @@ const explicitCreationState = defineMachine({
 	events: { open: { from: [absent], to: null } },
 });
 void explicitCreationState;
+
+// Ordinary definitions retain inference without extracting their callbacks.
+async function inlineInferenceContracts() {
+	type StoredRow = { id: string; status: "pending" | "requested" | "done"; count: number };
+	const rows = new Map<string, StoredRow>();
+	const queries = defineMachine({
+		name: "inline-queries",
+		queries: {
+			find: {
+				input: async (raw: { id: string }) => raw.id,
+				authorize: async ({ input, actor, query }) => {
+					const name: "find" = query;
+					void name;
+					const row = rows.get(input);
+					if (!row || !actor.id) throw new Error("Forbidden");
+					return row;
+				},
+				read: async ({ input, access, query }) => {
+					const name: "find" = query;
+					void name;
+					// @ts-expect-error Access retains its producer's fields.
+					void access.missing;
+					return { id: input, count: access.count };
+				},
+				ensures: {
+					valid: ({ input, access, result, query }) => {
+						const name: "find" = query;
+						void name;
+						// @ts-expect-error Query results remain readonly.
+						result.count = 2;
+						// @ts-expect-error Query result fields cannot be invented.
+						void result.missing;
+						return result.id === input && result.count === access.count;
+					},
+				},
+			},
+		},
+	});
+	const found: { id: string; count: number } = await queries.query({
+		query: "find",
+		actor,
+		input: { id: "one" },
+	});
+	void found;
+	// @ts-expect-error Queries require raw callback input.
+	queries.query({ query: "find", actor, input: "one" });
+	// @ts-expect-error Required callback input cannot be omitted.
+	queries.query({ query: "find", actor });
+
+	const multiple = defineMachine({
+		name: "inline-query-boundaries",
+		queries: {
+			find: {
+				input: (raw: { id: string }) => raw.id,
+				authorize: ({ input, actor }: QueryAuthorizationContext<string>) => {
+					const row = rows.get(input);
+					if (!row || !actor.id) throw new Error("Forbidden");
+					return row;
+				},
+				read: ({ input, access }: QueryContext<string, StoredRow>) => ({
+					id: input,
+					count: access.count,
+				}),
+				ensures: {
+					valid: ({ input, access, result, query }) => {
+						const name: "find" = query;
+						void name;
+						// @ts-expect-error Other query results cannot leak into find.
+						void result.owner;
+						return result.id === input && result.count === access.count;
+					},
+				},
+			},
+			count: {
+				input: (raw: string) => Number(raw),
+				authorize: ({ input, actor }: QueryAuthorizationContext<number>) => ({
+					count: input,
+					owner: actor.id,
+				}),
+				read: ({
+					input,
+					access,
+				}: QueryContext<number, { count: number; owner: string }>) => ({
+					total: input + access.count,
+					owner: access.owner,
+				}),
+				ensures: {
+					valid: ({ input, access, result }) => {
+						// @ts-expect-error Each query keeps its own result fields.
+						void result.id;
+						return result.total === input + access.count;
+					},
+				},
+			},
+			public: { read: () => true },
+		},
+	});
+	const multipleFind: { id: string; count: number } = await multiple.query({
+		query: "find",
+		actor,
+		input: { id: "one" },
+	});
+	const multipleCount: { total: number; owner: string } = await multiple.query({
+		query: "count",
+		actor,
+		input: "1",
+	});
+	const multiplePublic: boolean = await multiple.query({ query: "public", actor });
+	void [multipleFind, multipleCount, multiplePublic];
+	// @ts-expect-error Query input types remain independent.
+	multiple.query({ query: "count", actor, input: { id: "one" } });
+
+	const empty = defineMachine({ name: "empty-queries", queries: {} });
+	// @ts-expect-error Empty definitions cannot invent query names.
+	empty.query({ query: "missing", actor });
+
+	const separate = defineMachine({
+		name: "independent-query-inputs",
+		queries: {
+			count: { input: (raw: string) => raw.length, read: ({ input }) => input },
+			public: { read: () => 1 },
+		},
+	});
+	const publicResult: number = await separate.query({ query: "public", actor });
+	const countResult: number = await separate.query({ query: "count", actor, input: "one" });
+	void [publicResult, countResult];
+	// @ts-expect-error One query's input cannot become another's input.
+	separate.query({ query: "public", actor, input: "one" });
+
+	const transitions = defineMachine({
+		name: "inline-transitions",
+		key: "id",
+		state: "status",
+		states: ["pending", "requested", "done"],
+		input: (raw: string) => Number(raw),
+		lock: ({ input }) => rows.get(String(input)),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		events: {
+			request: {
+				from: ["pending"],
+				to: "requested",
+				guard: ({ event, from, to, row, input }) => {
+					const name: "request" = event;
+					const source: "pending" = from;
+					const destination: "requested" = to;
+					const loaded: "pending" = row.status;
+					const value: number = input;
+					void [name, source, destination, loaded, value];
+				},
+			},
+			finish: { from: ["requested"], to: "done" },
+		},
+	});
+	const requested = await transitions.send({ id: "one", event: "request", actor, input: "1" });
+	const destination: "requested" = requested.status;
+	void destination;
+	// @ts-expect-error Identity comes from the loaded row's key.
+	transitions.send({ id: 1, event: "request", actor, input: "1" });
+
+	const creation = defineMachine({
+		name: "inferred-creation",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		input: (raw: { count: number }) => raw,
+		lock: ({ id: _id }: { id: string }) => undefined,
+		create: ({ id, to, input }) => ({
+			id,
+			status: to,
+			count: input.count,
+		}),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		observe: () => ({ valid: true }),
+		onTransitionSuccess: ({ row }) => {
+			const count: number = row.count;
+			void count;
+		},
+		events: {
+			open: {
+				from: [absent],
+				to: "pending",
+				ensures: { counted: ({ row }) => row.count >= 0 },
+			},
+			finish: { from: ["pending"], to: "done" },
+		},
+	});
+	const created = await creation.send({ id: "one", event: "open", actor, input: { count: 1 } });
+	const finishedCreation = await creation.send({
+		id: "one",
+		event: "finish",
+		actor,
+		input: { count: 1 },
+	});
+	const finishedCount: number = finishedCreation.count;
+	const finishedStatus: "done" = finishedCreation.status;
+	void [finishedCount, finishedStatus];
+
+	const count: number = created.count;
+	const id: string = created.id;
+	void [count, id];
+
+	const fresh = defineMachine({
+		name: "creation-without-a-loaded-row",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id: _id }: { id: string }) => undefined,
+		create: ({ id, to }) => ({ id, status: to, count: 1 }),
+		save: ({ row, to }) => ({ ...row, status: to }),
+		events: {
+			open: { from: [absent], to: "pending" },
+			finish: { from: ["pending"], to: "done" },
+		},
+	});
+	const freshRow = await fresh.send({ id: "one", event: "open", actor });
+	const freshCount: number = freshRow.count;
+	const freshId: string = freshRow.id;
+	const later = await fresh.send({ id: "one", event: "finish", actor });
+	const laterCount: number = later.count;
+	const laterStatus: "done" = later.status;
+	void [freshCount, freshId, laterCount, laterStatus];
+
+	type Variant =
+		| { id: string; status: "pending"; amount: number }
+		| { id: string; status: "done"; receipt: string };
+	const variants = new Map<string, Variant>();
+	const lifecycle = defineMachine({
+		name: "union-rows",
+		key: "id",
+		state: "status",
+		states: ["pending", "done"],
+		lock: ({ id }: { id: string }) => variants.get(id),
+		save: ({ row, to }) =>
+			to === "done"
+				? { id: row.id, status: to, receipt: "receipt" }
+				: { id: row.id, status: to, amount: 1 },
+		observe: () => ({ valid: true }),
+		events: {
+			finish: {
+				from: ["pending"],
+				to: "done",
+				guard: ({ row }) => {
+					const amount: number = row.amount;
+					void amount;
+					// @ts-expect-error Pending rows have no receipt.
+					void row.receipt;
+				},
+				patch: () => ({ receipt: "receipt" }),
+				ensures: { valid: ({ row }) => row.receipt.length > 0 },
+			},
+		},
+	});
+	const completed = await lifecycle.send({ id: "one", event: "finish", actor });
+	const receipt: string = completed.receipt;
+	void receipt;
+	// @ts-expect-error Completed rows have no pending-only fields.
+	void completed.amount;
+
+	const inferredEffect = defineDurableEffect({
+		name: "inferred-provider",
+		leaseMs: 100,
+		maximumIdempotencyAgeMs: 1000,
+		load: ({ id: _id }: { id: string; input?: undefined }) => undefined,
+		create: ({ row }) => row,
+		save: ({ row }) => row,
+		input: (raw: { id: string }) => ({ id: raw.id }),
+		handle: ({ input }) => ({ status: "succeeded", value: input.id }),
+		reconcile: () => ({ status: "absent" }),
+	});
+	const outcome = await inferredEffect.send({ id: "one", input: { id: "one" } });
+	if (outcome.status === "succeeded") {
+		const value: string = outcome.value;
+		void value;
+		// @ts-expect-error Provider results cannot widen to any.
+		outcome.value.missing;
+	}
+	const reconciliation = defineDurableEffect({
+		name: "inferred-reconciliation",
+		leaseMs: 100,
+		maximumIdempotencyAgeMs: 1000,
+		load: ({ id: _id }: { id: string; input?: undefined }) => undefined,
+		create: ({ row }) => row,
+		save: ({ row }) => row,
+		input: (raw: { id: string }) => raw,
+		handle: () => ({ status: "failed", reason: "Declined" }),
+		reconcile: ({ snapshot }) => ({ status: "succeeded", value: snapshot.id }),
+	});
+	const recovered = await reconciliation.send({ id: "one", input: { id: "one" } });
+	if (recovered.status === "succeeded") {
+		const value: string = recovered.value;
+		void value;
+		// @ts-expect-error Reconciled results retain their inferred type.
+		recovered.value.missing;
+	}
+
+	// @ts-expect-error Input definitions accept callbacks only.
+	defineQuery({ input: { parse: (raw: string) => raw }, read: () => true });
+	// @ts-expect-error Partial generic lists cannot preserve inferred contracts.
+	defineMachine<string, Row>({});
+}
+void inlineInferenceContracts;

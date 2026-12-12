@@ -32,95 +32,27 @@ export type Actor = Readonly<{
 	 */
 	type?: string;
 }>;
-/**
- * Structural Standard Schema v1 input validation protocol.
- * Validation issues stop execution before storage callbacks.
- */
-export type StandardSchema<T = unknown, Input = unknown> = {
-	/**
-	 * Standard Schema v1 metadata and validation entry point.
-	 */
-	readonly "~standard": {
-		/**
-		 * Schema protocol version; Continuant supports version 1.
-		 */
-		readonly version: 1;
-		/**
-		 * Schema implementation name supplied by its provider.
-		 */
-		readonly vendor: string;
-		/**
-		 * Optional type metadata used to infer raw and parsed values.
-		 */
-		readonly types?: {
-			/**
-			 * Raw input type carried by the schema.
-			 */
-			readonly input: Input;
-			/**
-			 * Validated output type carried by the schema.
-			 */
-			readonly output: T;
-		};
-		/**
-		 * Validate raw input; return parsed value or validation issues.
-		 * @param value Raw input supplied by the caller.
-		 */
-		readonly validate: (value: unknown) => Awaitable<
-			| {
-					/**
-					 * Parsed value supplied to callbacks after successful validation.
-					 */
-					readonly value: T;
-					/**
-					 * Absent on successful validation.
-					 */
-					readonly issues?: undefined;
-			  }
-			| {
-					/**
-					 * Validation issues that stop command or query execution.
-					 */
-					readonly issues: readonly unknown[];
-			  }
-		>;
-	};
-};
-/**
- * Parsed output supplied to callbacks after input validation.
- */
-export type OutputOf<T> = T extends undefined
+/** A machine or query input callback. */
+type InputCallback = (input: never) => unknown;
+/** Parsed callback output shared with lifecycle hooks. */
+export type OutputOf<T> = [T] extends [never]
 	? undefined
-	: T extends StandardSchema<infer Output>
-		? Output
-		: T extends { readonly parse: (...args: never[]) => infer Output }
-			? Awaited<Output>
-			: T extends { readonly static: infer Output }
-				? Output
-				: T extends (...args: never[]) => infer Output
-					? Awaited<Output>
-					: unknown;
-/**
- * Raw input accepted by a schema or parser.
- */
-export type InputOf<T> = T extends undefined
+	: T extends (...args: never[]) => infer Output
+		? Awaited<Output>
+		: undefined;
+/** Raw input accepted by an input callback. */
+export type InputOf<T> = [T] extends [never]
 	? undefined
-	: T extends StandardSchema<unknown, infer Input>
+	: T extends (input: infer Input) => unknown
 		? Input
-		: T extends { readonly parse: (input: infer Input) => unknown }
-			? Input
-			: T extends { readonly static: infer Input }
-				? Input
-				: T extends (input: infer Input) => unknown
-					? Input
-					: unknown;
+		: undefined;
 /**
  * Partial business-field update. Protected keys cannot be patched.
  * Machine execution also rejects identity, state, and prototype keys.
  */
-export type Patch<Row, Protected extends keyof Row = never> = Readonly<
-	Partial<Omit<Row, Protected>> & { [Key in Protected]?: never }
->;
+export type Patch<Row, Protected extends keyof Row = never> = Row extends unknown
+	? Readonly<Partial<Omit<Row, Protected>> & { [Key in Protected]?: never }>
+	: never;
 
 /**
  * Idempotency key and generated fingerprint of the parsed command.
@@ -180,7 +112,7 @@ export type IdentifiedExecution<Row> = IdempotencyIdentity &
  * Validated command identity supplied after authorization.
  * Use input to coordinate attempts and load prior results atomically.
  */
-export type IdentifyContext<Input, Id> = IdempotencyIdentity &
+export type IdentifyContext<Input, Id, Event extends string = string> = IdempotencyIdentity &
 	Readonly<{
 		/**
 		 * Entity identity requested by the command.
@@ -193,7 +125,7 @@ export type IdentifyContext<Input, Id> = IdempotencyIdentity &
 		/**
 		 * Event name included in the generated command fingerprint.
 		 */
-		event: string;
+		event: Event;
 		/**
 		 * Parsed command input included in the generated fingerprint.
 		 */
@@ -208,7 +140,7 @@ export type IdentifyContext<Input, Id> = IdempotencyIdentity &
  * A completed command conflicts unless handle returns a valid row.
  * Handled retries skip guards, writers, audit, and transition checks.
  */
-export type Idempotency<Row, Input, Id> = {
+export type Idempotency<Row, Input, Id, Event extends string = string> = {
 	/** Select stable business values when input also carries resources. */
 	readonly input?: (input: Input) => Awaitable<unknown>;
 	/**
@@ -216,14 +148,16 @@ export type Idempotency<Row, Input, Id> = {
 	 * Failure stops execution before guards and writes.
 	 * @param context Generated command identity and caller-owned coordination data.
 	 */
-	readonly identify: (context: IdentifyContext<Input, Id>) => Awaitable<IdentifiedExecution<Row>>;
+	readonly identify: (
+		context: IdentifyContext<Input, Id, Event>,
+	) => Awaitable<IdentifiedExecution<Row>>;
 	/**
 	 * Reuse a completed result or throw an application error.
 	 * The returned row must match the requested identity and destination.
 	 * @param context Prior execution, identity, and current attempt.
 	 */
 	readonly handle?: (
-		context: IdentifyContext<Input, Id> & {
+		context: IdentifyContext<Input, Id, Event> & {
 			/**
 			 * Positive safe integer attempt coordinated by identify.
 			 */
@@ -271,8 +205,10 @@ export type TransitionSuccessContext<
 	Id,
 	State,
 	Effects extends string = string,
+	Event extends string = string,
 > = Context<Row, Input, Id, State, State | Absent<State>> & {
 	readonly effects: readonly Effects[];
+	readonly event: Event;
 };
 
 type DispatchRequirement<
@@ -285,7 +221,14 @@ type DispatchRequirement<
 > =
 	| {
 			readonly onTransitionSuccess: (
-				context: TransitionSuccessContext<Row, Input, Id, State, Effects>,
+				context: TransitionSuccessContext<
+					Row,
+					Input,
+					Id,
+					State,
+					Effects,
+					Extract<Events, string>
+				>,
 			) => Awaitable<unknown>;
 	  }
 	| { readonly events: { [Event in Events]: { readonly effects?: never } } };
@@ -303,7 +246,7 @@ export interface Context<Row, Input, Id, State, From extends State | Absent<Stat
 	/**
 	 * Loaded row before writing; saved destination row in later hooks.
 	 */
-	readonly row: Readonly<Row>;
+	readonly row: NoInfer<Readonly<Row>>;
 	/**
 	 * Parsed command input, borrowed without copying.
 	 */
@@ -361,7 +304,7 @@ export type AuditContext<Input, Entry> = {
  * Inputs for reading persisted facts before and after all writes.
  * Return stable observations so later writes cannot alter before.
  */
-export type ObservationContext<Input, Id> = {
+export type ObservationContext<Input, Id, Event extends string = string> = {
 	/**
 	 * Entity identity requested by the command.
 	 */
@@ -377,7 +320,7 @@ export type ObservationContext<Input, Id> = {
 	/**
 	 * Name of the event requested by the command.
 	 */
-	readonly event: string;
+	readonly event: Event;
 	/**
 	 * Single timestamp shared by this transition execution.
 	 */
@@ -425,7 +368,7 @@ export type EnsuresContext<
 	/**
 	 * Saved destination row validated against command identity and state.
 	 */
-	readonly row: Readonly<Row>;
+	readonly row: NoInfer<Readonly<Row>>;
 	/**
 	 * Persisted facts observed before guards and business writes.
 	 */
@@ -463,11 +406,7 @@ export type Rule<
 	/**
 	 * Coordinate command retries after authorization and before guards.
 	 */
-	readonly idempotency?: Idempotency<
-		Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> },
-		Input,
-		Id
-	>;
+	readonly idempotency?: Idempotency<Result<Row, StateKey, NoInfer<To>>, Input, Id>;
 	/**
 	 * Event authorization after shared authorization; throw to deny.
 	 * @param context Parsed input, actor, and current execution context.
@@ -494,7 +433,7 @@ export type Rule<
 			/**
 			 * Saved destination row validated against command identity and state.
 			 */
-			readonly row: Readonly<Omit<Row, StateKey> & { [K in StateKey]: To }>;
+			readonly row: Readonly<Result<Row, StateKey, To>>;
 			/**
 			 * Destination state required from the persistence callback.
 			 */
@@ -511,7 +450,7 @@ export type Rule<
 			string,
 			(
 				context: EnsuresContext<
-					Omit<Row, StateKey> & { [K in StateKey]: To },
+					Result<Row, StateKey, To>,
 					Input,
 					Id,
 					State,
@@ -631,7 +570,7 @@ export type QueryEnsuresContext<Input, Access, Result> = {
 };
 
 /**
- * Named read request with actor and schema input, when required.
+ * Named read request with actor and callback input, when required.
  */
 export type QueryCommand<Name extends string, Input = undefined> = {
 	/**
@@ -667,8 +606,7 @@ type QueryAccess<F> = QueryFunction extends F
 			: Awaited<ReturnType<F>>
 		: undefined;
 type QueryDefinition<Schema, Access, Result> = {
-	readonly input?: Schema;
-	readonly validateInput?: (input: unknown) => Awaitable<NoInfer<OutputOf<Schema>>>;
+	readonly input?: Schema & InputCallback;
 	readonly read: (context: QueryContext<NoInfer<OutputOf<Schema>>, NoInfer<Access>>) => Result;
 	readonly ensures?: Readonly<
 		Record<
@@ -704,6 +642,38 @@ export function defineQuery(definition: unknown): unknown {
 	return definition;
 }
 
+type IsUnion<Value, Whole = Value> = Value extends unknown
+	? [Whole] extends [Value]
+		? false
+		: true
+	: never;
+
+type SingleQuery<Name extends string, Schema, Access, Read> = {
+	[K in Name]: {
+		readonly input?: Schema & InputCallback;
+		readonly authorize?: (
+			context: QueryAuthorizationContext<NoInfer<OutputOf<Schema>>> & { readonly query: K },
+		) => Access;
+		readonly read: (
+			context: QueryContext<NoInfer<OutputOf<Schema>>, NoInfer<QueryAccess<() => Access>>> & {
+				readonly query: K;
+			},
+		) => Read;
+		readonly ensures?: Readonly<
+			Record<
+				string,
+				(
+					context: QueryEnsuresContext<
+						NoInfer<OutputOf<Schema>>,
+						NoInfer<QueryAccess<() => Access>>,
+						NoInfer<Awaited<Read>>
+					> & { readonly query: K },
+				) => boolean
+			>
+		>;
+	};
+} & (string extends Name ? never : IsUnion<Name> extends true ? never : unknown);
+
 type QuerySlots = {
 	/**
 	 * Parsed input supplied after validation succeeds.
@@ -712,83 +682,41 @@ type QuerySlots = {
 	readonly authorize?: unknown;
 	readonly read?: unknown;
 	readonly ensures?: unknown;
-	readonly validateInput?: unknown;
 };
 
-// Producer maps keep each query's inferred values independent.
+// Infer producers before contextualizing dependent query callbacks.
 type QueryDefinitions<
 	Schemas extends Record<string, unknown>,
 	Authorizers extends Record<string, unknown>,
-	Readers extends Record<string, unknown>,
+	_Readers extends Record<string, unknown>,
 	Results extends Record<string, unknown>,
-> = { [K in keyof Schemas]: QuerySlots & { readonly input?: Schemas[K] } } & {
+> = { [K in keyof Schemas]: QuerySlots & { readonly input?: Schemas[K] & InputCallback } } & {
 	[K in keyof Authorizers]: QuerySlots & {
-		/**
-		 * Authorize the query and return access data for read.
-		 * Throws stop the read; asynchronous authorization is awaited.
-		 * @param context Parsed query input and actor.
-		 */
-		readonly authorize?: Authorizers[K] &
-			((
-				context: QueryAuthorizationContext<NoInfer<QueryOutput<Schemas[K & string]>>>,
-			) => unknown);
-	};
-} & {
-	[K in keyof Readers]: QuerySlots & {
-		readonly read: Readers[K] &
-			((
-				context: QueryContext<
-					NoInfer<QueryOutput<Schemas[K & string]>>,
-					NoInfer<QueryAccess<Authorizers[K & string]>>
-				>,
-			) => unknown);
+		readonly authorize?: (
+			context: QueryAuthorizationContext<NoInfer<QueryOutput<Schemas[K & string]>>> & {
+				readonly query: K;
+			},
+		) => Authorizers[K];
 	};
 } & {
 	[K in keyof Results]: {
-		/**
-		 * Schema or parser used before query authorization and reading.
-		 */
 		readonly input?: unknown;
-		/**
-		 * Authorize the query and return access data for read.
-		 * Throws stop the read; asynchronous authorization is awaited.
-		 * @param context Parsed query input and actor.
-		 */
 		readonly authorize?: unknown;
-		/**
-		 * Custom query parser override. Failures stop before authorization.
-		 * @param input Raw caller input to validate and transform.
-		 */
-		readonly validateInput?: (
-			input: unknown,
-		) => Awaitable<NoInfer<QueryOutput<Schemas[K & string]>>>;
-		/**
-		 * Read application data using parsed input and access.
-		 * The result is returned only after query ensures pass.
-		 * @param context Parsed query input, actor, and authorization result.
-		 */
 		readonly read: (
 			context: QueryContext<
 				NoInfer<QueryOutput<Schemas[K & string]>>,
-				NoInfer<QueryAccess<Authorizers[K & string]>>
-			>,
+				NoInfer<QueryAccess<() => Authorizers[K & string]>>
+			> & { readonly query: K },
 		) => Results[K];
-		/**
-		 * Named synchronous predicates over the read result and access.
-		 * Only literal true passes; failed checks reject the query.
-		 * Each predicate receives its declared postcondition facts.
-		 */
 		readonly ensures?: Readonly<
 			Record<
 				string,
 				(
-					context: NoInfer<
-						QueryEnsuresContext<
-							QueryOutput<Schemas[K & string]>,
-							QueryAccess<Authorizers[K & string]>,
-							Awaited<Results[K]>
-						>
-					>,
+					context: QueryEnsuresContext<
+						NoInfer<QueryOutput<Schemas[K & string]>>,
+						NoInfer<QueryAccess<() => Authorizers[K & string]>>,
+						NoInfer<Awaited<Results[K]>>
+					> & { readonly query: K },
 				) => boolean
 			>
 		>;
@@ -834,7 +762,6 @@ type QueryOnly<
 	 * Parsed input supplied after validation succeeds.
 	 */
 	readonly input?: never;
-	readonly validateInput?: never;
 	readonly scope?: never;
 	readonly authorize?: never;
 	readonly guard?: never;
@@ -844,7 +771,64 @@ type QueryOnly<
 	readonly clock?: never;
 };
 
-type Result<Row, Key extends keyof Row, State> = Readonly<Omit<Row, Key> & { [K in Key]: State }>;
+type Result<Row, Key extends PropertyKey, State> = Row extends unknown
+	? Key extends keyof Row
+		? [Row[Key] & State] extends [never]
+			? never
+			: Readonly<Omit<Row, Key> & { [K in Key]: Row[K] & State }>
+		: never
+	: never;
+
+type CreationEvents<From extends Sources<State>, To extends Destinations<State>, State> = {
+	[E in keyof From & keyof To]: Extract<From[E][number], Absent<State>> extends never ? never : E;
+}[keyof From & keyof To];
+
+type CreationState<
+	From extends Sources<State>,
+	To extends Destinations<State>,
+	State,
+> = To[CreationEvents<From, To, State>];
+
+type CreationContext<
+	Row,
+	Input,
+	Id,
+	State,
+	From extends Sources<State>,
+	To extends Destinations<State>,
+> = Omit<
+	CreateContext<Row, Input, Id, State, Extract<From[keyof From][number], Absent<State>>>,
+	"to"
+> & {
+	readonly to: CreationState<From, To, State>;
+	readonly event: Extract<CreationEvents<From, To, State>, string>;
+};
+
+type IdentityRequirement<Id, Row, Key extends keyof Row> = unknown extends Id
+	? unknown
+	: [Id] extends [Row[Key]]
+		? unknown
+		: never;
+
+type MachineRow<Row, Key extends keyof Row, Created, StateKey extends keyof Row, State> = Row &
+	(unknown extends Row[Key]
+		? Omit<NonNullable<Awaited<Created>>, StateKey> & { [K in StateKey]: State }
+		: unknown);
+
+type EventContext<
+	Row,
+	Input,
+	Id,
+	State,
+	From extends State | Absent<State>,
+	To,
+	Key extends keyof Row,
+	Event extends string,
+> = Omit<PhaseContext<Result<Row, Key, From>, Input, Id, State, From>, "event" | "to"> & {
+	readonly event: Event;
+	readonly to: To;
+};
+
 type Sources<State> = Record<string, readonly State[] | readonly [Absent<State>]>;
 type Destinations<State> = Record<string, State>;
 
@@ -903,6 +887,8 @@ type EventRule<
 	Observation,
 	Observed extends boolean,
 	Enabled extends boolean = false,
+	Event extends string = string,
+	SavedRow = Row,
 > = Omit<
 	Rule<
 		Row,
@@ -915,42 +901,46 @@ type EventRule<
 		NoInfer<Observation>,
 		StateKey
 	>,
-	"from" | "to" | "ensures" | "authorize" | "idempotency" | "effects"
+	"from" | "to" | "ensures" | "authorize" | "guard" | "patch" | "idempotency" | "effects"
 > & {
 	/**
 	 * Identify attempts and handle completed commands after authorization.
 	 */
 	readonly idempotency?: Enabled extends true
-		? Idempotency<Omit<Row, StateKey> & { [K in StateKey]: NoInfer<To> }, Input, Id>
+		? Idempotency<Result<SavedRow, StateKey, NoInfer<To>>, Input, Id, Event>
 		: never;
 	/**
 	 * Event authorization, including completed command retries.
 	 * @param context Parsed input, actor, and current execution context.
 	 */
 	readonly authorize?: (
-		context: PhaseContext<
+		context: EventContext<
 			Row,
 			Input,
 			Id,
 			State,
-			Enabled extends true ? State | Extract<From[number], Absent<State>> : From[number]
+			Enabled extends true ? State | Extract<From[number], Absent<State>> : From[number],
+			To,
+			StateKey,
+			Event
 		>,
 	) => Awaitable<void>;
+	readonly guard?: (
+		context: EventContext<Row, Input, Id, State, From[number], To, StateKey, Event>,
+	) => Awaitable<void>;
+	readonly patch?: (
+		context: EventContext<Row, Input, Id, State, From[number], To, StateKey, Event>,
+	) => Awaitable<Patch<Row, Protected>>;
 	/**
 	 * Prepare durable work using the saved row before final checks.
 	 * Requires onTransitionSuccess to report the requested effect names.
 	 */
-	readonly effects?: Rule<
-		Row,
-		Input,
-		Id,
-		State,
-		Protected,
-		Enabled extends true ? State | Extract<From[number], Absent<State>> : From[number],
-		To,
-		Observation,
-		StateKey
-	>["effects"];
+	readonly effects?: readonly EffectBinding<
+		Omit<EventContext<Row, Input, Id, State, From[number], To, StateKey, Event>, "row"> & {
+			readonly row: Result<SavedRow, StateKey, To>;
+		},
+		Input
+	>[];
 	/**
 	 * Allowed sources; [absent] declares creation and requires create.
 	 */
@@ -975,16 +965,30 @@ type EventRule<
 				NoInfer<To>,
 				NoInfer<Observation>,
 				StateKey
-			>["ensures"]
+			>["ensures"] extends infer Checks
+			? Checks extends Readonly<Record<string, (context: infer C) => boolean>>
+				? Readonly<
+						Record<
+							string,
+							(
+								context: Omit<C, "event" | "row"> & {
+									readonly event: Event;
+									readonly row: Result<SavedRow, StateKey, To>;
+								},
+							) => boolean
+						>
+					>
+				: never
+			: never
 		: never;
 };
 
 type Definition<
 	Id,
-	Row extends object,
+	Row extends Record<Key | StateKey, unknown>,
 	Schema,
-	Key extends keyof Row & string,
-	StateKey extends keyof Row & string,
+	Key extends string,
+	StateKey extends string,
 	State,
 	From extends Sources<State>,
 	To extends Destinations<State>,
@@ -995,6 +999,7 @@ type Definition<
 	Enabled extends boolean = false,
 	Effects extends EffectDeclarations = Record<never, never>,
 	Targets extends Record<string, unknown> = Record<never, never>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
 > = {
 	/**
 	 * Stable machine name used in errors and command fingerprints.
@@ -1028,36 +1033,25 @@ type Definition<
 	 */
 	readonly save: (
 		context: SaveContext<
-			NoInfer<Row>,
-			Id,
+			Row,
+			Id & Row[Key],
 			State,
 			OutputOf<Schema>,
 			Extract<keyof From & keyof To, string>
 		>,
-	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
+	) => Awaitable<NoInfer<Readonly<Row>> | undefined>;
 	/**
 	 * Insert a missing entity and related writes using application-owned persistence.
 	 * Required when an event declares creation from absence.
 	 * @param context Missing entity context, destination, and initial patch.
 	 */
 	readonly create?: (
-		context: CreateContext<
-			NoInfer<Row>,
-			OutputOf<Schema>,
-			Id,
-			State,
-			Extract<NoInfer<From[keyof From][number]>, Absent<State>>
-		>,
-	) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
+		context: CreationContext<Row, OutputOf<Schema>, Id & Row[Key], State, From, To>,
+	) => Created;
 	/**
-	 * Schema or parser for commands. Parsing precedes storage access.
+	 * Input callback for validation before storage access.
 	 */
-	readonly input?: Schema;
-	/**
-	 * Custom parser override; thrown validation errors stop execution.
-	 * @param input Raw caller input to validate and transform.
-	 */
-	readonly validateInput?: (input: unknown) => Awaitable<OutputOf<Schema>>;
+	readonly input?: Schema & InputCallback;
 	/**
 	 * Shared coordination before lock for cross-entity constraints.
 	 * @param context Parsed command data for coordination before lock.
@@ -1066,7 +1060,7 @@ type Definition<
 		/**
 		 * Entity identity requested by the command.
 		 */
-		readonly id: Id;
+		readonly id: Id & Row[Key];
 		/**
 		 * Parsed command input, borrowed without copying.
 		 */
@@ -1082,12 +1076,12 @@ type Definition<
 	 */
 	readonly authorize?: (
 		context: PhaseContext<
-			NoInfer<Row>,
+			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
 			State,
 			State | Extract<NoInfer<From[keyof From][number]>, Absent<State>>
-		>,
+		> & { readonly event: Extract<keyof From & keyof To, string> },
 	) => Awaitable<void>;
 	/**
 	 * Shared precondition before event guards, patches, and writers.
@@ -1095,12 +1089,12 @@ type Definition<
 	 */
 	readonly guard?: (
 		context: PhaseContext<
-			NoInfer<Row>,
+			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
 			State,
 			State | Extract<NoInfer<From[keyof From][number]>, Absent<State>>
-		>,
+		> & { readonly event: Extract<keyof From & keyof To, string> },
 	) => Awaitable<void>;
 	/**
 	 * Read persisted facts before checks and after all transition writes.
@@ -1108,7 +1102,11 @@ type Definition<
 	 * @param context Transition identity and parsed input for persisted facts.
 	 */
 	readonly observe?: (
-		context: ObservationContext<OutputOf<Schema>, Id>,
+		context: ObservationContext<
+			OutputOf<Schema>,
+			Id & Row[Key],
+			Extract<keyof From & keyof To, string>
+		>,
 	) => Awaitable<Observation>;
 	/**
 	 * Named synchronous predicates checked before and after writes.
@@ -1122,88 +1120,112 @@ type Definition<
 	readonly clock?: () => Date;
 	/**
 	 * Declared event transitions and their execution requirements.
+	 * Infer graph literals before contextualizing callback consumers.
 	 */
 	readonly events: {
-		[E in keyof From & keyof To]: EventRule<
-			NoInfer<Row>,
-			OutputOf<Schema>,
-			Id,
-			State,
-			Key | StateKey,
-			StateKey,
-			From[E],
-			To[E],
-			Observation,
-			Observed,
-			Enabled
-		>;
-	} & {
-		[E in keyof Policies]: Partial<
-			Readonly<
-				Record<
-					"from" | "to" | "authorize" | "guard" | "patch" | "effects" | "ensures",
-					unknown
-				>
-			>
-		> & { readonly idempotency?: Policies[E] };
-	} & {
-		[E in keyof Effects]: Partial<
-			Readonly<
-				Record<
-					"from" | "to" | "authorize" | "guard" | "patch" | "ensures" | "idempotency",
-					unknown
-				>
-			>
-		> & {
-			/**
-			 * Work prepared from this event's saved destination row.
-			 */
-			readonly effects?: BoundEffects<
-				Effects[E],
-				Omit<
-					Context<
-						NoInfer<Row>,
-						OutputOf<Schema>,
-						Id,
-						State,
-						Enabled extends true
-							? State | Extract<NoInfer<From>[E & keyof From][number], Absent<State>>
-							: NoInfer<From>[E & keyof From][number]
-					>,
-					"row" | "to"
-				> & {
-					/**
-					 * Saved destination row validated against command identity and state.
-					 */
-					readonly row: Readonly<
-						Omit<NoInfer<Row>, StateKey> & {
-							[K in StateKey]: NoInfer<To>[E & keyof To];
-						}
-					>;
-					/**
-					 * Declared destination state for this event.
-					 */
-					readonly to: NoInfer<To>[E & keyof To];
-				},
+		[E in keyof From & keyof To]: { readonly from: From[E]; readonly to: To[E] };
+	} & NoInfer<{
+		[E in keyof From & keyof To]: Omit<
+			EventRule<
+				Row,
 				OutputOf<Schema>,
-				RoutedCommand<Id, Row, Schema, StateKey, State, From, To, Entry, Policies>,
-				E extends keyof Targets ? Targets[E] : unknown
-			>;
-		};
-	} & {
-		[E in keyof Targets]: {
-			readonly effects?: {
-				readonly [Index in keyof Targets[E]]: {
-					readonly effect?: unknown;
-					readonly input?: unknown;
-					readonly onResult?: {
-						readonly machine?: Targets[E][Index];
-						readonly command?: unknown;
+				Id & Row[Key],
+				State,
+				Key | StateKey,
+				StateKey,
+				From[E],
+				To[E],
+				Observation,
+				Observed,
+				Enabled,
+				Extract<E, string>,
+				MachineRow<Row, Key, Created, StateKey, State>
+			>,
+			"from" | "to"
+		>;
+	}> & {
+			[E in keyof Policies]: Partial<
+				Readonly<
+					Record<
+						"from" | "to" | "authorize" | "guard" | "patch" | "effects" | "ensures",
+						unknown
+					>
+				>
+			> & { readonly idempotency?: Policies[E] };
+		} & {
+			[E in keyof Effects]: Partial<
+				Readonly<
+					Record<
+						"from" | "to" | "authorize" | "guard" | "patch" | "ensures" | "idempotency",
+						unknown
+					>
+				>
+			> & {
+				/**
+				 * Work prepared from this event's saved destination row.
+				 */
+				readonly effects?: BoundEffects<
+					Effects[E],
+					Omit<
+						Context<
+							Row,
+							OutputOf<Schema>,
+							Id & Row[Key],
+							State,
+							Enabled extends true
+								?
+										| State
+										| Extract<
+												NoInfer<From>[E & keyof From][number],
+												Absent<State>
+										  >
+								: NoInfer<From>[E & keyof From][number]
+						>,
+						"row" | "to" | "event"
+					> & {
+						readonly event: Extract<E, string>;
+						/**
+						 * Saved destination row validated against command identity and state.
+						 */
+						readonly row: Result<
+							MachineRow<Row, Key, Created, StateKey, State>,
+							StateKey,
+							NoInfer<To>[E & keyof To]
+						>;
+						/**
+						 * Declared destination state for this event.
+						 */
+						readonly to: NoInfer<To>[E & keyof To];
+					},
+					OutputOf<Schema>,
+					RoutedCommand<
+						Id & Row[Key],
+						Row,
+						Schema,
+						StateKey,
+						State,
+						From,
+						To,
+						Entry,
+						Policies
+					>,
+					E extends keyof Targets ? Targets[E] : unknown
+				>;
+			};
+		} & {
+			[E in keyof Targets]: {
+				readonly effects?: {
+					readonly [Index in keyof Targets[E]]: {
+						readonly effect?: unknown;
+						readonly input?: unknown;
+						readonly onResult?: {
+							readonly machine?: Targets[E][Index];
+							readonly command?: unknown;
+						};
 					};
 				};
 			};
 		};
-	};
 	/**
 	 * Persist the command auditEntry output with the same parsed input.
 	 * Runs after business writes and effect preparation, before final checks.
@@ -1218,34 +1240,33 @@ type Definition<
 	 */
 	readonly onTransitionSuccess?: (
 		context: TransitionSuccessContext<
-			NoInfer<Row>,
+			Result<MachineRow<Row, Key, Created, StateKey, State>, StateKey, State>,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
 			State,
-			EffectNames<NoInfer<Effects>>
+			EffectNames<NoInfer<Effects>>,
+			Extract<keyof From & keyof To, string>
 		>,
 	) => Awaitable<unknown>;
 };
 
 // Only declared absence events make creation mandatory.
-type CreationRequirement<Row, Input, Id, State, From extends Sources<State>> = [
-	Extract<NoInfer<From[keyof From][number]>, Absent<State>>,
-] extends [never]
+type CreationRequirement<
+	Row,
+	Input,
+	Id,
+	State,
+	From extends Sources<State>,
+	To extends Destinations<State>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
+> = [Extract<NoInfer<From[keyof From][number]>, Absent<State>>] extends [never]
 	? unknown
 	: {
 			/**
 			 * Insert the missing entity and related writes through application-owned persistence.
 			 * @param context Creation identity, input, destination, and patch.
 			 */
-			readonly create: (
-				context: CreateContext<
-					NoInfer<Row>,
-					Input,
-					Id,
-					State,
-					Extract<NoInfer<From[keyof From][number]>, Absent<State>>
-				>,
-			) => Awaitable<Readonly<NoInfer<Row>> | undefined>;
+			readonly create: (context: CreationContext<Row, Input, Id, State, From, To>) => Created;
 		};
 
 /**
@@ -1332,36 +1353,11 @@ export type Machine<
 };
 
 // Resolve parser protocols once, outside the send path.
-function parser(schema: unknown, custom: ((value: unknown) => Awaitable<unknown>) | undefined) {
-	if (custom) return custom;
-	if (schema === undefined) return undefined;
-	if (typeof schema === "function") return schema as (value: unknown) => Awaitable<unknown>;
-	if (schema === null || typeof schema !== "object") {
-		throw new ContinuantError("DEFINITION", "Input requires a parser or Standard Schema");
-	}
-	if ("~standard" in schema) {
-		const standard = schema["~standard"] as {
-			version: number;
-			validate(value: unknown): Awaitable<{ value?: unknown; issues?: readonly unknown[] }>;
-		};
-		if (standard.version !== 1 || typeof standard.validate !== "function") {
-			throw new ContinuantError("DEFINITION", "Unsupported Standard Schema");
-		}
-		return async (value: unknown) => {
-			const result = await standard.validate(value);
-			if (result.issues) throw new ContinuantError("INPUT", "Input validation failed");
-			return result.value;
-		};
-	}
-	if ("parse" in schema && typeof schema.parse === "function") {
-		const parse = schema.parse as (value: unknown) => Awaitable<unknown>;
-		// Some parser methods depend on their schema instance.
-		return (value: unknown) => parse.call(schema, value);
-	}
-	throw new ContinuantError(
-		"DEFINITION",
-		"Supply validateInput for schemas without a runtime parser",
-	);
+function parser(input: unknown) {
+	if (input === undefined) return undefined;
+	if (typeof input !== "function")
+		throw new ContinuantError("DEFINITION", "Input must be a callback");
+	return input as (input: unknown) => Awaitable<unknown>;
 }
 
 // Query metadata is captured once, outside the execution path.
@@ -1385,10 +1381,7 @@ function compileQueries(name: string, definitions: unknown) {
 			const definition = value as Record<string, unknown>;
 			if (
 				typeof definition.read !== "function" ||
-				(definition.authorize !== undefined &&
-					typeof definition.authorize !== "function") ||
-				(definition.validateInput !== undefined &&
-					typeof definition.validateInput !== "function")
+				(definition.authorize !== undefined && typeof definition.authorize !== "function")
 			)
 				throw new ContinuantError("DEFINITION", `Invalid query callbacks: ${key}`);
 			const predicates = definition.ensures;
@@ -1408,7 +1401,7 @@ function compileQueries(name: string, definitions: unknown) {
 					checks.push(Object.freeze([rule, predicate as (context: Ensures) => boolean]));
 				}
 			queries.set(key, {
-				parse: parser(definition.input, definition.validateInput as Compiled["parse"]),
+				parse: parser(definition.input),
 				authorize: definition.authorize as Compiled["authorize"],
 				read: definition.read as Compiled["read"],
 				checks: Object.freeze(checks),
@@ -1475,6 +1468,29 @@ function compileQueries(name: string, definitions: unknown) {
  * @param definition Machine rules, callback contracts, and storage hooks.
  * @returns A transition machine, query-only machine, or combined machine.
  */
+export function defineMachine(
+	definition: Omit<
+		QueryOnly<
+			Record<never, never>,
+			Record<never, never>,
+			Record<never, never>,
+			Record<never, never>
+		>,
+		"queries"
+	> & { readonly queries: Record<string, never> },
+): Readonly<{ name: string }> & QueryMachine<Record<never, never>, Record<never, never>>;
+export function defineMachine<const Name extends string, Schema, Access, Read>(
+	definition: Omit<
+		QueryOnly<
+			Record<never, never>,
+			Record<never, never>,
+			Record<never, never>,
+			Record<never, never>
+		>,
+		"queries"
+	> & { readonly queries: SingleQuery<Name, Schema, Access, Read> },
+): Readonly<{ name: string }> & QueryMachine<Record<Name, Schema>, Record<Name, Read>>;
+
 export function defineMachine<
 	const Schemas extends Record<string, unknown>,
 	Authorizers extends Record<string, unknown>,
@@ -1495,22 +1511,23 @@ export function defineMachine<
  */
 export function defineMachine<
 	Id,
-	Row extends object,
-	Schema = undefined,
-	const Key extends keyof Row & string = keyof Row & string,
-	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
-	const From extends Sources<States[number]> = Sources<States[number]>,
-	const To extends Destinations<States[number]> = Destinations<States[number]>,
-	Entry = never,
-	Observation = unknown,
-	const Schemas extends Record<string, unknown> = Record<never, never>,
-	Authorizers extends Record<string, unknown> = Record<never, never>,
-	Readers extends Record<string, unknown> = Record<never, never>,
-	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<never, never>,
-	const Effects extends EffectDeclarations = Record<never, never>,
-	Targets extends Record<string, unknown> = Record<never, never>,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const QueryName extends string,
+	QuerySchema,
+	QueryAuthorization,
+	QueryRead,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
 >(
 	definition: Definition<
 		Id,
@@ -1527,23 +1544,363 @@ export function defineMachine<
 		Policies,
 		false,
 		Effects,
-		Targets
+		Targets,
+		Created
+	> & {
+		readonly states: States;
+		readonly queries: SingleQuery<QueryName, QuerySchema, QueryAuthorization, QueryRead>;
+		readonly observe: (
+			context: ObservationContext<
+				OutputOf<Schema>,
+				Id,
+				Extract<keyof From & keyof To, string>
+			>,
+		) => Awaitable<Observation>;
+	} & CreationRequirement<
+			Row,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			EffectNames<NoInfer<Effects>>
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
+	QueryMachine<Record<QueryName, QuerySchema>, Record<QueryName, QueryRead>>;
+export function defineMachine<
+	Id,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const QueryName extends string,
+	QuerySchema,
+	QueryAuthorization,
+	QueryRead,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
+>(
+	definition: Definition<
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		false,
+		Policies,
+		false,
+		Effects,
+		Targets,
+		Created
+	> & {
+		readonly states: States;
+		readonly queries: SingleQuery<QueryName, QuerySchema, QueryAuthorization, QueryRead>;
+		readonly observe?: never;
+	} & CreationRequirement<
+			Row,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			EffectNames<NoInfer<Effects>>
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
+	QueryMachine<Record<QueryName, QuerySchema>, Record<QueryName, QueryRead>>;
+export function defineMachine<
+	Id,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const QueryName extends string,
+	QuerySchema,
+	QueryAuthorization,
+	QueryRead,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
+>(
+	definition: Definition<
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		true,
+		Policies,
+		true,
+		Effects,
+		Targets,
+		Created
+	> & {
+		readonly states: States;
+		readonly queries: SingleQuery<QueryName, QuerySchema, QueryAuthorization, QueryRead>;
+		readonly observe: (
+			context: ObservationContext<
+				OutputOf<Schema>,
+				Id,
+				Extract<keyof From & keyof To, string>
+			>,
+		) => Awaitable<Observation>;
+	} & CreationRequirement<
+			Row,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			EffectNames<NoInfer<Effects>>
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
+	QueryMachine<Record<QueryName, QuerySchema>, Record<QueryName, QueryRead>>;
+export function defineMachine<
+	Id,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const QueryName extends string,
+	QuerySchema,
+	QueryAuthorization,
+	QueryRead,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
+>(
+	definition: Definition<
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		false,
+		Policies,
+		true,
+		Effects,
+		Targets,
+		Created
+	> & {
+		readonly states: States;
+		readonly queries: SingleQuery<QueryName, QuerySchema, QueryAuthorization, QueryRead>;
+		readonly observe?: never;
+	} & CreationRequirement<
+			Row,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
+			States[number],
+			EffectNames<NoInfer<Effects>>
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
+	QueryMachine<Record<QueryName, QuerySchema>, Record<QueryName, QueryRead>>;
+export function defineMachine<
+	Id,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
+>(
+	definition: Definition<
+		Id,
+		Row,
+		Schema,
+		Key,
+		StateKey,
+		States[number],
+		From,
+		To,
+		Entry,
+		Observation,
+		true,
+		Policies,
+		false,
+		Effects,
+		Targets,
+		Created
 	> & {
 		readonly states: States;
 		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe: (
-			context: ObservationContext<OutputOf<Schema>, Id>,
+			context: ObservationContext<
+				OutputOf<Schema>,
+				Id,
+				Extract<keyof From & keyof To, string>
+			>,
 		) => Awaitable<Observation>;
-	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
-		DispatchRequirement<
-			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+	} & CreationRequirement<
 			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
 			States[number],
 			EffectNames<NoInfer<Effects>>
-		>,
-): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
 	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
@@ -1556,22 +1913,23 @@ export function defineMachine<
  */
 export function defineMachine<
 	Id,
-	Row extends object,
-	Schema = undefined,
-	const Key extends keyof Row & string = keyof Row & string,
-	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
-	const From extends Sources<States[number]> = Sources<States[number]>,
-	const To extends Destinations<States[number]> = Destinations<States[number]>,
-	Entry = never,
-	Observation = unknown,
-	const Schemas extends Record<string, unknown> = Record<never, never>,
-	Authorizers extends Record<string, unknown> = Record<never, never>,
-	Readers extends Record<string, unknown> = Record<never, never>,
-	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<never, never>,
-	const Effects extends EffectDeclarations = Record<never, never>,
-	Targets extends Record<string, unknown> = Record<never, never>,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
 >(
 	definition: Definition<
 		Id,
@@ -1588,21 +1946,45 @@ export function defineMachine<
 		Policies,
 		false,
 		Effects,
-		Targets
+		Targets,
+		Created
 	> & {
 		readonly states: States;
 		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
-	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
-		DispatchRequirement<
-			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+	} & CreationRequirement<
 			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
 			States[number],
 			EffectNames<NoInfer<Effects>>
-		>,
-): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
 	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
@@ -1615,22 +1997,23 @@ export function defineMachine<
  */
 export function defineMachine<
 	Id,
-	Row extends object,
-	Schema = undefined,
-	const Key extends keyof Row & string = keyof Row & string,
-	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
-	const From extends Sources<States[number]> = Sources<States[number]>,
-	const To extends Destinations<States[number]> = Destinations<States[number]>,
-	Entry = never,
-	Observation = unknown,
-	const Schemas extends Record<string, unknown> = Record<never, never>,
-	Authorizers extends Record<string, unknown> = Record<never, never>,
-	Readers extends Record<string, unknown> = Record<never, never>,
-	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<string, unknown>,
-	const Effects extends EffectDeclarations = Record<never, never>,
-	Targets extends Record<string, unknown> = Record<never, never>,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
 >(
 	definition: Definition<
 		Id,
@@ -1647,23 +2030,51 @@ export function defineMachine<
 		Policies,
 		true,
 		Effects,
-		Targets
+		Targets,
+		Created
 	> & {
 		readonly states: States;
 		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe: (
-			context: ObservationContext<OutputOf<Schema>, Id>,
+			context: ObservationContext<
+				OutputOf<Schema>,
+				Id,
+				Extract<keyof From & keyof To, string>
+			>,
 		) => Awaitable<Observation>;
-	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
-		DispatchRequirement<
-			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+	} & CreationRequirement<
 			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
 			States[number],
 			EffectNames<NoInfer<Effects>>
-		>,
-): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
 	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
@@ -1676,22 +2087,23 @@ export function defineMachine<
  */
 export function defineMachine<
 	Id,
-	Row extends object,
-	Schema = undefined,
-	const Key extends keyof Row & string = keyof Row & string,
-	const StateKey extends keyof Row & string = keyof Row & string,
-	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
-	const From extends Sources<States[number]> = Sources<States[number]>,
-	const To extends Destinations<States[number]> = Destinations<States[number]>,
-	Entry = never,
-	Observation = unknown,
-	const Schemas extends Record<string, unknown> = Record<never, never>,
-	Authorizers extends Record<string, unknown> = Record<never, never>,
-	Readers extends Record<string, unknown> = Record<never, never>,
-	Results extends Record<string, unknown> = Record<never, never>,
-	const Policies extends Record<string, unknown> = Record<string, unknown>,
-	const Effects extends EffectDeclarations = Record<never, never>,
-	Targets extends Record<string, unknown> = Record<never, never>,
+	Row extends Record<Key | StateKey, unknown>,
+	Schema,
+	const Key extends string,
+	const StateKey extends string,
+	const States extends ReadonlyArray<Row[StateKey]>,
+	const From extends Sources<States[number]>,
+	const To extends Destinations<States[number]>,
+	Entry,
+	Observation,
+	const Schemas extends Record<string, unknown>,
+	Authorizers extends Record<string, unknown>,
+	Readers extends Record<string, unknown>,
+	Results extends Record<string, unknown>,
+	const Policies extends Record<string, unknown>,
+	const Effects extends EffectDeclarations,
+	Targets extends Record<string, unknown>,
+	Created extends Awaitable<Row | undefined> = Awaitable<Row | undefined>,
 >(
 	definition: Definition<
 		Id,
@@ -1708,21 +2120,45 @@ export function defineMachine<
 		Policies,
 		true,
 		Effects,
-		Targets
+		Targets,
+		Created
 	> & {
 		readonly states: States;
 		readonly queries?: QueryDefinitions<Schemas, Authorizers, Readers, Results>;
 		readonly observe?: never;
-	} & CreationRequirement<Row, OutputOf<Schema>, Id, States[number], From> &
-		DispatchRequirement<
-			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+	} & CreationRequirement<
 			Row,
 			OutputOf<Schema>,
-			Id,
+			Id & Row[Key],
+			States[number],
+			From,
+			To,
+			Created
+		> &
+		DispatchRequirement<
+			Extract<keyof NoInfer<From> & keyof NoInfer<To>, string>,
+			Result<
+				MachineRow<Row, Key, Created, StateKey, States[number]>,
+				StateKey,
+				States[number]
+			>,
+			OutputOf<Schema>,
+			Id & Row[Key],
 			States[number],
 			EffectNames<NoInfer<Effects>>
-		>,
-): Machine<Id, Row, Schema, StateKey, States[number], From, To, Entry, Policies> &
+		> &
+		IdentityRequirement<Id, Row, Key>,
+): Machine<
+	Id & Row[Key],
+	MachineRow<Row, Key, Created, StateKey, States[number]>,
+	Schema,
+	StateKey,
+	States[number],
+	From,
+	To,
+	unknown extends Entry ? never : Entry,
+	Policies
+> &
 	QueryMachine<Schemas, Results>;
 /**
  * Define a machine with inferred callback types and fixed rules.
@@ -1732,11 +2168,11 @@ export function defineMachine<
  * Query-only definitions expose query without transition writers.
  */
 export function defineMachine<
-	Id,
-	Row extends object,
+	Id extends Row[Key],
+	Row extends Record<Key | StateKey, unknown>,
 	Schema = undefined,
-	const Key extends keyof Row & string = keyof Row & string,
-	const StateKey extends keyof Row & string = keyof Row & string,
+	const Key extends string = Extract<keyof Row, string>,
+	const StateKey extends string = Extract<keyof Row, string>,
 	const States extends ReadonlyArray<Row[StateKey]> = ReadonlyArray<Row[StateKey]>,
 	const From extends Sources<States[number]> = Sources<States[number]>,
 	const To extends Destinations<States[number]> = Destinations<States[number]>,
@@ -1778,7 +2214,6 @@ export function defineMachine<
 				"save",
 				"create",
 				"input",
-				"validateInput",
 				"scope",
 				"authorize",
 				"guard",
@@ -1819,7 +2254,9 @@ export function defineMachine<
 	type State = States[number];
 	type Input = OutputOf<Schema>;
 	type Event = Extract<keyof From & keyof To, string>;
-	type RuntimeContext = PhaseContext<Row, Input, Id, State, State | Absent<State>>;
+	type RuntimeContext = PhaseContext<Row, Input, Id, State, State | Absent<State>> & {
+		readonly event: Event;
+	};
 	type RuntimeRule = Omit<
 		Rule<
 			Row,
@@ -1989,7 +2426,7 @@ export function defineMachine<
 			}),
 		);
 	}
-	const parse = parser(definition.input, definition.validateInput);
+	const parse = parser(definition.input);
 	const { audit, lock, save, create, scope, onTransitionSuccess } = definition;
 	// Shared callbacks see absence when creation is possible.
 	const authorize = definition.authorize as
@@ -2027,7 +2464,7 @@ export function defineMachine<
 			}
 		}
 	}
-	async function read(context: ObservationContext<Input, Id>, phase: "before" | "after") {
+	async function read(context: ObservationContext<Input, Id, Event>, phase: "before" | "after") {
 		try {
 			return (await observe?.(context)) as Observation;
 		} catch (cause) {
@@ -2206,7 +2643,7 @@ export function defineMachine<
 					previous,
 				});
 				validateResult(result, command.id, to);
-				const replayContext = { ...context, row: result } as RuntimeContext;
+				const replayContext = { ...context, row: result } as unknown as RuntimeContext;
 				await prepareEffects(rule, replayContext, true);
 				success.context = replayContext;
 				return result as unknown as Result<Row, StateKey, To[E]>;
@@ -2245,7 +2682,7 @@ export function defineMachine<
 						row: undefined,
 						from: from as Extract<NoInfer<From[keyof From][number]>, Absent<State>>,
 						patch: patch as Patch<Row> | undefined,
-					})
+					} as unknown as Parameters<NonNullable<typeof create>>[0])
 				: await save({
 						id: command.id,
 						row: row as Readonly<Row>,
@@ -2303,7 +2740,7 @@ export function defineMachine<
 						now: context.now,
 						before: before as Observation,
 						after,
-					} as PostContext,
+					} as unknown as PostContext,
 					command.event,
 					"after",
 				);

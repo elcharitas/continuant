@@ -51,7 +51,7 @@ describe("persistent transitions", () => {
 		const input = { reviewer: "moderator" };
 		const original = data.get("request");
 		const machine = defineMachine({
-			input: fixtureInput({ parse: (value: typeof input) => value }),
+			input: fixtureInput((value: typeof input) => value),
 			name: "requests",
 			key: "id",
 			state: "status",
@@ -226,18 +226,13 @@ describe("persistent transitions", () => {
 		expect(data.get("request")?.status).toBe("pending");
 	});
 
-	test("asynchronous Standard Schema validates and transforms raw input", async () => {
+	test("asynchronous callbacks validate and transform raw input", async () => {
 		const data = setup();
 		const machine = defineMachine({
-			input: fixtureInput({
-				"~standard": {
-					version: 1 as const,
-					vendor: "test",
-					validate: async (value: unknown) =>
-						typeof value === "string"
-							? { value: value.toUpperCase() }
-							: { issues: [{ message: "Expected string" }] },
-				},
+			input: fixtureInput(async (value: unknown) => {
+				if (typeof value !== "string")
+					throw new ContinuantError("INPUT", "Expected string");
+				return value.toUpperCase();
 			}),
 			name: "request",
 			key: "id",
@@ -367,11 +362,9 @@ describe("persistent transitions", () => {
 	test("input parsers validate runtime input before any transition", async () => {
 		const data = setup();
 		const machine = defineMachine({
-			input: fixtureInput({
-				parse: (value: unknown) => {
-					if (typeof value !== "string") throw new TypeError("Expected string");
-					return value;
-				},
+			input: fixtureInput((value: unknown) => {
+				if (typeof value !== "string") throw new TypeError("Expected string");
+				return value;
 			}),
 			name: "request",
 			key: "id",
@@ -395,11 +388,11 @@ describe("persistent transitions", () => {
 		expect(data.get("request")?.status).toBe("pending");
 	});
 
-	test("static-only schema objects require an explicit validator", () => {
+	test("input objects are rejected at definition time", () => {
 		const data = setup();
 		expect(() =>
 			defineMachine({
-				input: fixtureInput({ type: "object" }),
+				input: { type: "object" },
 				name: "request",
 				key: "id",
 				state: "status",
@@ -1689,25 +1682,16 @@ describe("named queries", () => {
 		});
 		expect(rows).toBe(result);
 	});
-	test("query schemas support asynchronous Standard Schema transformations", async () => {
+	test("query input callbacks support asynchronous transformations", async () => {
 		const data = setup();
 		const machine = defineMachine({
-			name: "schema-query",
+			name: "parsed-query",
 			queries: {
 				find: {
-					input: fixtureInput({
-						"~standard": {
-							version: 1,
-							vendor: "query-test",
-							types: undefined as unknown as {
-								input: string;
-								output: { id: string };
-							},
-							validate: async (value: unknown) =>
-								typeof value === "string"
-									? { value: { id: value } }
-									: { issues: [{ message: "Invalid identity" }] },
-						},
+					input: fixtureInput(async (value: unknown) => {
+						if (typeof value !== "string")
+							throw new ContinuantError("INPUT", "Invalid identity");
+						return { id: value };
 					}),
 					read: ({ input: { tx, value: input } }: QueryContext<{ id: string }>) =>
 						tx.connection
@@ -1811,19 +1795,14 @@ describe("named queries", () => {
 			),
 		).rejects.toBe(cause);
 	});
-	test("query input parser methods retain their schema receiver", async () => {
+	test("query input callbacks can close over application values", async () => {
 		const data = setup();
-		const schema = {
-			prefix: "req",
-			parse(value: string) {
-				return this.prefix + value;
-			},
-		};
+		const prefix = "req";
 		const machine = defineMachine({
 			name: "receiver",
 			queries: {
 				find: {
-					input: fixtureInput(schema),
+					input: fixtureInput((value: string) => prefix + value),
 					read: ({ input: { tx, value: input } }: QueryContext<string>) =>
 						tx.connection
 							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
@@ -1861,7 +1840,6 @@ describe("named queries", () => {
 				},
 			},
 			{ list: { input: {}, read: () => 1 } },
-			{ list: { validateInput: 1, read: () => 1 } },
 		])
 			expect(() => unsafe({ name: "bad-query", queries })).toThrow(ContinuantError);
 		for (const field of ["lock", "save", "create", "states", "audit", "observe", "clock"])

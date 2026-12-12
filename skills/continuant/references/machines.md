@@ -68,48 +68,47 @@ Configure `audit({ input, entry })` on the machine and optionally supply `auditE
 `graph.next(state, event)` is a static lookup. Use `send` to execute the transition and its requirements.
 
 
-Use the optional `defineQuery` helper to infer parsed input, authorization access, and the read result before placing the query in a machine:
+Define queries inside the machine. A single query infers its parsed input, authorization result, read result, and result checks:
 
 ```ts
-import { defineMachine, defineQuery } from "continuant";
+import { defineMachine } from "continuant";
 
 const rows = new Map<string, { id: string; ownerId: string; title: string }>();
 rows.set("42", { id: "42", ownerId: "alice", title: "Example" });
 
-const find = defineQuery({
-  input: (value: { id: string }) => value.id,
-  authorize: ({ input, actor }) => {
-    const row = rows.get(input);
-    if (!row || row.ownerId !== actor.id) throw new Error("Forbidden");
-    return row;
-  },
-  read: ({ access }) => ({ id: access.id, title: access.title }),
-});
-
 const records = defineMachine({
   name: "records",
-  queries: { find },
+  queries: {
+    find: {
+      input: (value: { id: string }) => value.id,
+      authorize: ({ input, actor }) => {
+        const row = rows.get(input);
+        if (!row || row.ownerId !== actor.id) throw new Error("Forbidden");
+        return row;
+      },
+      read: ({ access }) => ({ id: access.id, title: access.title }),
+      ensures: { titled: ({ result }) => result.title.length > 0 },
+    },
+  },
 });
 
 const record = await records.query({
-  query: "find",
-  actor: { id: "alice" },
-  input: { id: "42" },
+  query: "find", actor: { id: "alice" }, input: { id: "42" },
 });
 // record: { id: string; title: string }
 ```
 
-`read` receives `{ actor, input, access, query }`: `input` is the parsed value and `access` is the awaited authorization result. Without an authorizer, `access` is `undefined`. Input may also be omitted. The helper infers the awaited read result in synchronous `ensures` predicates and preserves the schema's raw caller input type.
+`read` receives `{ actor, input, access, query }`. Input is the callback output; access is the awaited authorization result. Without authorization, access is `undefined`. Calls may also omit input.
 
-`defineQuery` returns the definition unchanged. The machine still owns validation, authorization, reading, and postconditions. Existing inline definitions remain supported; when their callback inference needs a boundary, use the helper or explicitly type the reader's context at the storage boundary.
+For multiple queries with dependent authorization or result checks, annotate storage boundaries inline. `QueryAuthorizationContext<ParsedInput>` types the authorization callback parameter; `QueryContext<ParsedInput, StoredRow>` types the reader parameter. Keep those callbacks inside `queries`. The storage types establish each query's access and result independently, while `ensures` retains inferred result types. Queries without those dependencies need no additional annotations.
 
 ## Ordered state values
 
-`states` accepts application-defined values, including strings, numeric or string enums, and objects. Array order defines the hierarchy. An event may stay at its source rank or advance to a later rank. A declaration that moves backward fails when the machine is defined. Events still declare every permitted edge; ordering does not create transitions.
+`states` accepts application-defined values, including strings, numeric or string enums, and objects. Array order defines the hierarchy. An event may stay at its source rank or advance to a later rank. A declaration that moves backward fails when you define the machine. Events still declare every permitted edge; ordering does not create transitions.
 
 Numeric enum values do not set rank. With `states: [Status.Pending, Status.Approved]`, `Pending` precedes `Approved` even if its numeric value is larger.
 
-Ordinary objects match by contents, so a row reloaded with `{ phase: "pending" }` matches a separately declared object with the same fields. Field insertion order does not matter. Nested arrays and cyclic data also match by contents. Native runtime objects such as dates, maps, sets, URLs, and buffers use reference identity, as do functions and symbols. Treat declared state values and borrowed row states as immutable. Duplicate ordinary data states are rejected by contents; native runtime objects are duplicates only when they are the same reference.
+Ordinary objects match by contents, so a row reloaded with `{ phase: "pending" }` matches a separately declared object with the same fields. Field insertion order does not matter. Nested arrays and cyclic data also match by contents. Native runtime objects such as dates, maps, sets, URLs, and buffers use reference identity, as do functions and symbols. Treat declared state values and borrowed row states as immutable. Continuant rejects duplicate ordinary data states by contents. Native runtime objects are duplicates only when they are the same reference.
 
 ```ts
 import { defineMachine } from "continuant";
@@ -140,7 +139,7 @@ const reviews = defineMachine({
 await reviews.send({ id: "42", event: "approve", actor: { id: "reviewer" } });
 ```
 
-Import `absent` from `continuant` and use `from: [absent]` for creation. `null` and `undefined` can be ordinary declared states. When `null` is not declared, `from: [null]` also denotes creation; when it is declared, `[null]` means that actual state and creation uses `[absent]`. Both creation forms require `create`. `graph.next` uses the same state matching and remains a static lookup.
+Import `absent` from `continuant` and use `from: [absent]` for creation. `null` and `undefined` can be ordinary declared states. When `states` excludes `null`, `from: [null]` also denotes creation; when `states` includes it, `[null]` means that actual state and creation uses `[absent]`. Both creation forms require `create`. `graph.next` uses the same state matching and remains a static lookup.
 
 
 `graph.next` returns `undefined` for a missing edge or an actual `undefined` destination. Use `send` to execute and enforce the declared transition.

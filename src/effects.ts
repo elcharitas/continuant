@@ -202,6 +202,54 @@ export type EffectStorage<Preparation, Snapshot, Result> = {
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
 };
 
+type EffectDefinition<Snapshot, Result, Preparation, Input, Name extends string> = EffectStorage<
+	Preparation,
+	Snapshot,
+	Result
+> & {
+	/**
+	 * Stable effect name included in fingerprints and provider keys.
+	 */
+	readonly name: Name;
+	/**
+	 * Positive ownership duration in milliseconds.
+	 * Expired claims require reconciliation before repeating provider work.
+	 */
+	readonly leaseMs: number;
+	/**
+	 * Provider retention from first claim, in milliseconds.
+	 * Must exceed leaseMs; absent work beyond retention remains uncertain.
+	 */
+	readonly maximumIdempotencyAgeMs: number;
+	/** Validate or transform raw provider input before execution. */
+	readonly input: (input: Input) => Awaitable<Snapshot>;
+	/**
+	 * Call the provider with the stable generated identity and snapshot.
+	 * Return confirmed success or failure; throws become uncertainty.
+	 * @param context Generated provider identity and validated input, without a machine context.
+	 */
+	readonly handle: (
+		context: EffectHandlerContext<NoInfer<Snapshot>>,
+	) => Awaitable<EffectOutcome<Result>>;
+	/**
+	 * Look up the provider operation before repeating recovered work.
+	 * Return success, failure, pending, or confirmed absence.
+	 * @param operation Stable identity of the uncertain provider work.
+	 */
+	readonly reconcile: (operation: EffectOperation<Snapshot>) => Awaitable<Reconciliation<Result>>;
+	/**
+	 * Millisecond clock for leases and retention; defaults to Date.now.
+	 */
+	readonly clock?: () => number;
+};
+
+type OutcomeValue<Outcome> =
+	Awaited<Outcome> extends infer Confirmed
+		? Confirmed extends { readonly status: "succeeded"; readonly value: infer Value }
+			? Value
+			: never
+		: never;
+
 /**
  * Define durable provider work for machine event declarations.
  * Continuant owns preparation, claims, recovery, and settlement.
@@ -214,49 +262,41 @@ export type EffectStorage<Preparation, Snapshot, Result> = {
  */
 export function defineDurableEffect<
 	Snapshot,
+	Outcome extends Awaitable<EffectOutcome<unknown>>,
+	Preparation,
+	Reconciled extends Awaitable<Reconciliation<unknown>>,
+	Input = Snapshot,
+	const Name extends string = string,
+>(
+	definition: Omit<
+		EffectDefinition<Snapshot, unknown, Preparation, Input, Name>,
+		"load" | "handle" | "reconcile"
+	> & {
+		readonly load: (context: {
+			readonly input?: Preparation;
+			readonly id: string;
+		}) => Awaitable<undefined>;
+		readonly handle: (context: EffectHandlerContext<NoInfer<Snapshot>>) => Outcome;
+		readonly reconcile: (operation: EffectOperation<NoInfer<Snapshot>>) => Reconciled;
+	},
+): DurableEffect<Preparation, Snapshot, OutcomeValue<Outcome | Reconciled>, Input, Name>;
+export function defineDurableEffect<
+	Snapshot,
 	Result,
 	Preparation,
 	Input = Snapshot,
 	const Name extends string = string,
 >(
-	definition: EffectStorage<Preparation, Snapshot, Result> & {
-		/**
-		 * Stable effect name included in fingerprints and provider keys.
-		 */
-		readonly name: Name;
-		/**
-		 * Positive ownership duration in milliseconds.
-		 * Expired claims require reconciliation before repeating provider work.
-		 */
-		readonly leaseMs: number;
-		/**
-		 * Provider retention from first claim, in milliseconds.
-		 * Must exceed leaseMs; absent work beyond retention remains uncertain.
-		 */
-		readonly maximumIdempotencyAgeMs: number;
-		/**
-		 * Call the provider with the stable generated identity and snapshot.
-		 * Return confirmed success or failure; throws become uncertainty.
-		 * @param context Generated provider identity and validated input, without a machine context.
-		 */
-		readonly input: (input: Input) => Awaitable<Snapshot>;
-		readonly handle: (
-			context: EffectHandlerContext<NoInfer<Snapshot>>,
-		) => Awaitable<EffectOutcome<Result>>;
-		/**
-		 * Look up the provider operation before repeating recovered work.
-		 * Return success, failure, pending, or confirmed absence.
-		 * @param operation Stable identity of the uncertain provider work.
-		 */
-		readonly reconcile: (
-			operation: EffectOperation<Snapshot>,
-		) => Awaitable<Reconciliation<Result>>;
-		/**
-		 * Millisecond clock for leases and retention; defaults to Date.now.
-		 */
-		readonly clock?: () => number;
-	},
-): DurableEffect<Preparation, Snapshot, Result, Input, Name> {
+	definition: EffectDefinition<Snapshot, Result, Preparation, Input, Name>,
+): DurableEffect<Preparation, Snapshot, Result, Input, Name>;
+export function defineDurableEffect<
+	Snapshot,
+	Result,
+	Preparation,
+	Input = Snapshot,
+	const Name extends string = string,
+>(value: unknown): DurableEffect<Preparation, Snapshot, Result, Input, Name> {
+	const definition = value as EffectDefinition<Snapshot, Result, Preparation, Input, Name>;
 	if (
 		typeof definition.name !== "string" ||
 		!definition.name ||

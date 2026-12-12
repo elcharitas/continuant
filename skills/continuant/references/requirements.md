@@ -4,7 +4,7 @@ Read [adoption and guarantee ownership](adoption.md) when replacing an existing 
 
 | Requirement | Express it with |
 | --- | --- |
-| Accept only valid input | `input` parser/schema or `validateInput` |
+| Accept only valid input | `input` callback |
 | Permit only allowed actors | Shared or event `authorize` |
 | Require a condition before writing | Shared or event `guard` |
 | Require persisted facts before and after writing | `observe` and named `invariants` |
@@ -13,7 +13,7 @@ Read [adoption and guarantee ownership](adoption.md) when replacing an existing 
 
 ## Input and access
 
-Continuant calls the configured validator; the application defines what is valid. A parser function is sufficient for simple inputs; existing schema protocols also work. A thrown parser error stops execution before storage callbacks. `validateInput` overrides schema parsing when supplied.
+Continuant calls the `input` callback; the application defines what is valid. The callback can validate or transform values synchronously or asynchronously. A thrown error stops execution before storage callbacks. Objects with parser methods are not accepted as input definitions.
 
 Authorization and guards can be asynchronous. Throw to reject an operation; returning `false` from these callbacks does not reject it. Shared authorization precedes event authorization. Shared guards precede event guards. Put access rules in `authorize`, including access needed on completed retries. Guards describe fresh-operation preconditions and do not run for a handled retry.
 
