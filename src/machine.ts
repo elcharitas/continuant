@@ -723,6 +723,12 @@ type QueryDefinitions<
 	};
 };
 
+type QueryNames<Results extends Record<string, unknown>> = string extends keyof Results
+	? unknown extends Results[string]
+		? never
+		: Extract<keyof Results, string>
+	: Extract<keyof Results, string>;
+
 type QueryMachine<
 	Schemas extends Record<string, unknown>,
 	Results extends Record<string, unknown>,
@@ -732,7 +738,7 @@ type QueryMachine<
 	 * Returns the read result after all synchronous postconditions pass.
 	 * @param command Storage context, query name, actor, and raw input.
 	 */
-	readonly query: <K extends Extract<keyof Results, string>>(
+	readonly query: <K extends QueryNames<Results>>(
 		command: QueryCommand<K, NoInfer<QueryInput<Schemas[K]>>>,
 	) => Promise<Awaited<Results[K]>>;
 };
@@ -1468,17 +1474,6 @@ function compileQueries(name: string, definitions: unknown) {
  * @param definition Machine rules, callback contracts, and storage hooks.
  * @returns A transition machine, query-only machine, or combined machine.
  */
-export function defineMachine(
-	definition: Omit<
-		QueryOnly<
-			Record<never, never>,
-			Record<never, never>,
-			Record<never, never>,
-			Record<never, never>
-		>,
-		"queries"
-	> & { readonly queries: Record<string, never> },
-): Readonly<{ name: string }> & QueryMachine<Record<never, never>, Record<never, never>>;
 export function defineMachine<const Name extends string, Schema, Access, Read>(
 	definition: Omit<
 		QueryOnly<

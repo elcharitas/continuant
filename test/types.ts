@@ -830,6 +830,18 @@ async function inlineInferenceContracts() {
 	// @ts-expect-error Empty definitions cannot invent query names.
 	empty.query({ query: "missing", actor });
 
+	const opaque = defineMachine({
+		name: "opaque-result",
+		queries: { raw: { read: (): unknown => ({ raw: true }) } },
+	});
+	const opaqueResult = await opaque.query({ query: "raw", actor });
+	// @ts-expect-error Declared unknown results still require narrowing.
+	void opaqueResult.raw;
+	const queryMap: Record<string, { read: () => number }> = { count: { read: () => 1 } };
+	const dynamic = defineMachine({ name: "known-dynamic-results", queries: queryMap });
+	const dynamicResult: number = await dynamic.query({ query: "count", actor });
+	void dynamicResult;
+
 	const separate = defineMachine({
 		name: "independent-query-inputs",
 		queries: {
@@ -867,6 +879,9 @@ async function inlineInferenceContracts() {
 			finish: { from: ["requested"], to: "done" },
 		},
 	});
+	// @ts-expect-error Transition-only machines declare no query names.
+	transitions.query({ query: "missing", actor });
+
 	const requested = await transitions.send({ id: "one", event: "request", actor, input: "1" });
 	const destination: "requested" = requested.status;
 	void destination;
