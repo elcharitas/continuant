@@ -1,5 +1,34 @@
 # changelog
 
+## [0.3.0](https://github.com/elcharitas/continuant/compare/v0.2.1...v0.3.0) (2026-12-13)
+
+### Features
+
+- Execute or recover prepared effects with `effect.send({ id, machine })`, without replaying a transition.
+- Invoke providers directly with `effect.send({ id, input })`. This form validates input without durable execution guarantees.
+- Support application-defined state values ordered by declaration, including enums, objects, `null`, and `undefined`. Reject backward edges at definition time.
+- Infer inline machine and query callbacks, row variants, creation results, event metadata, and provider outcomes from typed application boundaries.
+- Compile consumer examples and enforce package architecture with executable checks.
+
+### Breaking changes
+
+- Call `machine.send({ id, event, actor, input })` and `machine.query({ query, actor, input })` without a separate storage argument.
+- Use optional input callbacks for validation and transformation. Replace schema objects and `validateInput`; remove imports of `StandardSchema`.
+- Access application storage through parsed input or callback closures. Continuant does not require a storage handle in input.
+- Replace the success hook's dispatcher with post-commit calls to `effect.send`. The hook reports saved facts and effect names.
+- Supply storage through `apply({ input })` when settling an effect. Its `onResult.command` returns a complete machine command.
+- Use the exported `absent` marker for creation when `null` is a declared state.
+- Replace unsafe partial factory generic lists with inferred callbacks or complete explicit types.
+
+### Inference boundary
+
+- Dependent multi-query chains can require explicit inline storage-boundary parameter types with TypeScript 5.9. Keep their definitions inside `defineMachine`.
+
+### Documentation
+
+- Update machine, effect, and adoption guidance and the payment integration example.
+- Retain public documentation and withdraw the instruction-pruning conclusion. The archived experiment remains exploratory and selects no winning instruction set.
+
 ## [0.2.1](https://github.com/elcharitas/continuant/compare/v0.2.0...v0.2.1) (2026-12-01)
 
 [Documentation](https://elcharitas.github.io/continuant/)
