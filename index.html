@@ -61,16 +61,15 @@
 
 <p>Continuant is a machine-driven API that makes business rules provable within declared boundaries. The code itself is the proof, requiring fewer tests and no separate proofs, with invariants and API requirements defined through <code class="language-plaintext highlighter-rouge">ensures</code>.</p>
 
-<p><strong>Version 0.2.1.</strong> <a href="https://github.com/elcharitas/continuant/releases/tag/v0.2.1">Release notes</a>.</p>
-
-<p><a href="https://www.npmjs.com/package/continuant">npm</a> · <a href="https://github.com/elcharitas/continuant">GitHub</a></p>
+<p><a href="https://www.npmjs.com/package/continuant">npm</a> · <a href="https://github.com/elcharitas/continuant">GitHub</a> · <a href="https://github.com/elcharitas/continuant/releases">Release notes</a></p>
 
 <h2 id="contents">Contents</h2>
 
 <ul>
   <li><a href="#installation">Installation</a></li>
+  <li><a href="#adoption-and-guarantee-ownership">Adoption and guarantee ownership</a></li>
   <li><a href="#quickstart">Quickstart</a></li>
-  <li><a href="#storage-tx">Storage: <code class="language-plaintext highlighter-rouge">tx</code></a></li>
+  <li><a href="#application-input">Application input</a></li>
   <li><a href="#validation-and-checks">Validation and checks</a></li>
   <li><a href="#idempotency">Idempotency</a></li>
   <li><a href="#persistence">Persistence</a></li>
@@ -88,13 +87,21 @@
 <div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>npm <span class="nb">install </span>continuant
 </code></pre></div></div>
 
+<h2 id="adoption-and-guarantee-ownership">Adoption and guarantee ownership</h2>
+
+<p>Use the machine as the implementation of the business action. Move its writes into callbacks and remove the replaced procedural flow. Keep one coherent entity lifecycle across normal operation, uncertainty, and recovery. Observe persisted facts and assign each requirement once to authorization, guards, invariants, or <code class="language-plaintext highlighter-rouge">ensures</code>.</p>
+
+<p>The <a href="https://github.com/elcharitas/continuant/blob/main/skills/continuant/references/adoption.md">adoption guide</a> shows a complete replacement and maps enforced guarantees to the application’s remaining responsibilities. The <a href="https://github.com/elcharitas/continuant/blob/main/skills/continuant/examples/payment.ts">SQLite payment example</a> demonstrates transactional preparation, command retries, post-commit execution, and recovery after a lost provider response.</p>
+
+<p>Inspect existing storage before proposing schema changes. Continuant defines persistence information and consistency requirements, not a required database layout. Keep application checks for atomic writes, provider behavior, scheduling, and business outcomes; the package suite verifies the engine contracts.</p>
+
 <h2 id="quickstart">Quickstart</h2>
 
 <p>This complete example uses an in-memory <code class="language-plaintext highlighter-rouge">Map</code>. The definition includes both <code class="language-plaintext highlighter-rouge">lock</code> and <code class="language-plaintext highlighter-rouge">save</code>.</p>
 
 <div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">import</span> <span class="p">{</span> <span class="nx">defineMachine</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">continuant</span><span class="dl">"</span><span class="p">;</span>
 
-<span class="kd">const</span> <span class="nx">tx</span> <span class="o">=</span> <span class="p">{</span>
+<span class="kd">const</span> <span class="nx">store</span> <span class="o">=</span> <span class="p">{</span>
   <span class="na">rows</span><span class="p">:</span> <span class="k">new</span> <span class="nc">Map</span><span class="p">([</span>
     <span class="p">[</span><span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span> <span class="na">status</span><span class="p">:</span> <span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span> <span class="p">}],</span>
   <span class="p">]),</span>
@@ -105,16 +112,16 @@
   <span class="na">key</span><span class="p">:</span> <span class="dl">"</span><span class="s2">id</span><span class="dl">"</span><span class="p">,</span>
   <span class="na">state</span><span class="p">:</span> <span class="dl">"</span><span class="s2">status</span><span class="dl">"</span><span class="p">,</span>
   <span class="na">states</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">,</span> <span class="dl">"</span><span class="s2">approved</span><span class="dl">"</span><span class="p">,</span> <span class="dl">"</span><span class="s2">rejected</span><span class="dl">"</span><span class="p">],</span>
-  <span class="na">lock</span><span class="p">:</span> <span class="p">(</span><span class="na">context</span><span class="p">:</span> <span class="k">typeof</span> <span class="nx">tx</span><span class="p">,</span> <span class="na">id</span><span class="p">:</span> <span class="kr">string</span><span class="p">)</span> <span class="o">=&gt;</span> <span class="p">{</span>
-    <span class="k">return</span> <span class="nx">context</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+  <span class="na">lock</span><span class="p">:</span> <span class="p">({</span> <span class="nx">id</span> <span class="p">}:</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="kr">string</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nx">store</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
   <span class="p">},</span>
-  <span class="na">save</span><span class="p">:</span> <span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">id</span><span class="p">,</span> <span class="k">from</span><span class="p">,</span> <span class="nx">to</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
-    <span class="kd">const</span> <span class="nx">current</span> <span class="o">=</span> <span class="nx">tx</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
+  <span class="na">save</span><span class="p">:</span> <span class="p">({</span> <span class="nx">id</span><span class="p">,</span> <span class="k">from</span><span class="p">,</span> <span class="nx">to</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="kd">const</span> <span class="nx">current</span> <span class="o">=</span> <span class="nx">store</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">get</span><span class="p">(</span><span class="nx">id</span><span class="p">);</span>
     <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">current</span> <span class="o">||</span> <span class="nx">current</span><span class="p">.</span><span class="nx">status</span> <span class="o">!==</span> <span class="k">from</span><span class="p">)</span> <span class="p">{</span>
       <span class="k">return</span> <span class="kc">undefined</span><span class="p">;</span>
     <span class="p">}</span>
     <span class="kd">const</span> <span class="nx">saved</span> <span class="o">=</span> <span class="p">{</span> <span class="p">...</span><span class="nx">current</span><span class="p">,</span> <span class="na">status</span><span class="p">:</span> <span class="nx">to</span> <span class="p">};</span>
-    <span class="nx">tx</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="nx">saved</span><span class="p">);</span>
+    <span class="nx">store</span><span class="p">.</span><span class="nx">rows</span><span class="p">.</span><span class="nf">set</span><span class="p">(</span><span class="nx">id</span><span class="p">,</span> <span class="nx">saved</span><span class="p">);</span>
     <span class="k">return</span> <span class="nx">saved</span><span class="p">;</span>
   <span class="p">},</span>
   <span class="na">events</span><span class="p">:</span> <span class="p">{</span>
@@ -123,7 +130,7 @@
   <span class="p">},</span>
 <span class="p">});</span>
 
-<span class="kd">const</span> <span class="nx">approved</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">reviews</span><span class="p">.</span><span class="nf">send</span><span class="p">(</span><span class="nx">tx</span><span class="p">,</span> <span class="p">{</span>
+<span class="kd">const</span> <span class="nx">approved</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">reviews</span><span class="p">.</span><span class="nf">send</span><span class="p">({</span>
   <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">42</span><span class="dl">"</span><span class="p">,</span>
   <span class="na">event</span><span class="p">:</span> <span class="dl">"</span><span class="s2">approve</span><span class="dl">"</span><span class="p">,</span>
   <span class="na">actor</span><span class="p">:</span> <span class="p">{</span> <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">reviewer</span><span class="dl">"</span> <span class="p">},</span>
@@ -134,17 +141,23 @@
 
 <p>Sending <code class="language-plaintext highlighter-rouge">reject</code> after approval throws a <code class="language-plaintext highlighter-rouge">ContinuantError</code> with code <code class="language-plaintext highlighter-rouge">STATE</code>. The event is only allowed from <code class="language-plaintext highlighter-rouge">pending</code>.</p>
 
-<p>Continuant infers types from the callbacks: <code class="language-plaintext highlighter-rouge">tx</code>, row identity, available events, and the destination state.</p>
+<p>Continuant infers types from the callbacks: input, row identity, available events, and the destination state.</p>
 
-<h2 id="storage-tx">Storage: <code class="language-plaintext highlighter-rouge">tx</code></h2>
+<h2 id="state-values-and-hierarchy">State values and hierarchy</h2>
 
-<p><code class="language-plaintext highlighter-rouge">tx</code> is the data store object you pass to <code class="language-plaintext highlighter-rouge">send(tx, command)</code>. It represents your application’s storage service for that operation. It can be a database transaction from an ORM, an in-memory transaction, or another storage implementation.</p>
+<p>States may be strings, enums, or objects. The <code class="language-plaintext highlighter-rouge">states</code> array defines ascending rank, independently of numeric enum values. Events may stay at their source rank or advance to a later state; backward edges fail at definition time. Events still declare the permitted transitions.</p>
 
-<p>Continuant imposes no shape on <code class="language-plaintext highlighter-rouge">tx</code> and passes the same reference to your callbacks. You define how they use it, so the same machine API works across different kinds of applications.</p>
+<p>Ordinary objects and arrays match by contents, including after storage reloads them. Field insertion order does not matter. State values are borrowed and must remain immutable. Native runtime objects such as dates, maps, sets, URLs, and buffers use reference identity, as do functions and symbols.</p>
 
-<p>We recommend a transaction that can commit or roll back related writes together. This is not required. The quickstart uses an ordinary object with a <code class="language-plaintext highlighter-rouge">Map</code>; it has no automatic rollback.</p>
+<p>For creation, import <code class="language-plaintext highlighter-rouge">absent</code> from <code class="language-plaintext highlighter-rouge">continuant</code> and declare <code class="language-plaintext highlighter-rouge">from: [absent]</code>. <code class="language-plaintext highlighter-rouge">null</code> and <code class="language-plaintext highlighter-rouge">undefined</code> may be actual state values. When <code class="language-plaintext highlighter-rouge">null</code> is not declared, <code class="language-plaintext highlighter-rouge">[null]</code> also denotes creation. See the <a href="https://github.com/elcharitas/continuant/blob/main/skills/continuant/references/machines.md#ordered-state-values">state reference</a> for an object-state example.</p>
 
-<p>Immediate stores need no commit step. If you use database transactions, your application owns commit and rollback. Let errors reach that boundary and await commit before reporting success. Continuant does not start or finish transactions.</p>
+<h2 id="application-input">Application input</h2>
+
+<p>Input has no required shape. A machine can accept business values, dependencies, a transaction, or no input at all. The quickstart closes over its Map and passes no storage handle.</p>
+
+<p>The <code class="language-plaintext highlighter-rouge">input</code> callback validates and transforms caller input. Its returned value flows unchanged through every lifecycle callback, including <code class="language-plaintext highlighter-rouge">lock</code>, <code class="language-plaintext highlighter-rouge">save</code>, <code class="language-plaintext highlighter-rouge">audit</code>, and success notifications. A validation failure stops the command before storage access.</p>
+
+<p>If you use database transactions, your application owns commit and rollback. Let errors reach that boundary and await commit before reporting success. Continuant does not start or finish transactions.</p>
 
 <h2 id="validation-and-checks">Validation and checks</h2>
 
@@ -175,7 +188,7 @@
 
 <h2 id="persistence">Persistence</h2>
 
-<p><code class="language-plaintext highlighter-rouge">lock(tx, id)</code> loads a row. <code class="language-plaintext highlighter-rouge">create</code> inserts a new entity; <code class="language-plaintext highlighter-rouge">save</code> conditionally updates an existing one. Both writers receive the full transition context, including input, actor, event, and time. Perform all related business writes there using the same <code class="language-plaintext highlighter-rouge">tx</code>, then return the resulting row. Return <code class="language-plaintext highlighter-rouge">undefined</code> when the write cannot apply.</p>
+<p><code class="language-plaintext highlighter-rouge">lock({ input, id })</code> loads a row. <code class="language-plaintext highlighter-rouge">create</code> inserts a new entity; <code class="language-plaintext highlighter-rouge">save</code> conditionally updates an existing one. Both writers receive the full transition context, including input, actor, event, and time. Perform all related business writes there using the application’s consistency boundary, then return the resulting row. Return <code class="language-plaintext highlighter-rouge">undefined</code> when the write cannot apply.</p>
 
 <p>The quickstart checks the state in memory. With a database, include that condition in the write and use appropriate locking or isolation. Continuant validates the identity and state of loaded and saved rows.</p>
 
@@ -183,73 +196,43 @@
 
 <h2 id="durable-effects">Durable effects</h2>
 
-<p>Use <code class="language-plaintext highlighter-rouge">continuant/effects</code> when a transition needs an external service to do work, such as charging a customer.</p>
+<h3 id="define-storage-validation-and-provider-work">Define storage, validation, and provider work</h3>
 
-<p>A payment service can accept a charge even when your application loses the response. Retrying the charge without checking its outcome can charge the customer twice. Continuant keeps that unknown outcome separate from a confirmed failure.</p>
+<p>Import <code class="language-plaintext highlighter-rouge">defineDurableEffect</code> from <code class="language-plaintext highlighter-rouge">continuant/effects</code>. Keep the application’s existing storage callbacks and provider integration. Continuant manages operation fingerprints, provider keys, fenced claims, reconciliation, and settlement. Provider handlers receive no <code class="language-plaintext highlighter-rouge">tx</code>.</p>
 
-<h3 id="how-it-works">How it works</h3>
+<p>The following excerpt assumes <code class="language-plaintext highlighter-rouge">paymentStorage</code> implements <code class="language-plaintext highlighter-rouge">EffectStorage&lt;CommandInput, PaymentInput, Receipt&gt;</code>, and <code class="language-plaintext highlighter-rouge">charge</code> and <code class="language-plaintext highlighter-rouge">findCharge</code> call the provider:</p>
 
-<ol>
-  <li>Declare the effect on an event. After <code class="language-plaintext highlighter-rouge">create</code> or <code class="language-plaintext highlighter-rouge">save</code> returns, Continuant records the work using the same <code class="language-plaintext highlighter-rouge">tx</code> and generates its fingerprint.</li>
-  <li>The machine completes auditing, final invariants, and <code class="language-plaintext highlighter-rouge">ensures</code>. If a step fails, its success hook is not called.</li>
-  <li>Continuant leaves the active machine lifecycle and calls <code class="language-plaintext highlighter-rouge">onTransitionSuccess</code>. Your hook applies the application’s storage rules and calls <code class="language-plaintext highlighter-rouge">dispatch()</code> when the prepared work can execute.</li>
-  <li>Continuant executes or reconciles the external work. For a confirmed outcome, the binding’s optional <code class="language-plaintext highlighter-rouge">onResult</code> returns a command. Continuant sends it through the current or configured machine. The outcome and command writes share one atomic storage boundary.</li>
-</ol>
-
-<h3 id="using-it-with-a-machine">Using it with a machine</h3>
-
-<p>An event such as <code class="language-plaintext highlighter-rouge">requestPayment</code> moves the order to <code class="language-plaintext highlighter-rouge">paymentPending</code> and declares the payment effect. Its checks and audit describe the accepted request. The event binding’s <code class="language-plaintext highlighter-rouge">onResult</code> can select <code class="language-plaintext highlighter-rouge">paymentSucceeded</code> or <code class="language-plaintext highlighter-rouge">paymentFailed</code> to record the eventual result.</p>
-
-<p>Events with effects require an <code class="language-plaintext highlighter-rouge">onTransitionSuccess</code> hook in TypeScript. There is no transaction interface imposed on the hook: use your application’s rules to call or defer <code class="language-plaintext highlighter-rouge">dispatch</code>. Continuant does not start a background job or infer when storage commits.</p>
-
-<p>Success hooks run after the enclosing machine lifecycles succeed. Calling a captured dispatcher inside an active machine lifecycle raises <code class="language-plaintext highlighter-rouge">LIFECYCLE</code> before executing external work.</p>
-
-<h3 id="what-happens-after-a-lost-response">What happens after a lost response?</h3>
-
-<p>The operation remains <code class="language-plaintext highlighter-rouge">uncertain</code>. Your application calls the captured dispatcher again, or retries the idempotent command to recover its dispatcher. When recovering the work, Continuant calls your <code class="language-plaintext highlighter-rouge">reconcile</code> callback to ask the external service what happened:</p>
-
-<ul>
-  <li>If it succeeded or failed, use that confirmed outcome to complete the operation.</li>
-  <li>If it is still pending, leave the operation uncertain and check again later.</li>
-  <li>If the service confirms it never happened, retry with the same idempotency key while the service still remembers that key.</li>
-</ul>
-
-<p>Once that time limit expires, Continuant leaves an absent operation uncertain instead of repeating it. Your application must resolve it.</p>
-
-<h3 id="example">Example</h3>
-
-<p>Comments describe the callbacks supplied by your application. Continuant owns the effect’s execution lifecycle.</p>
-
-<div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="k">import</span> <span class="p">{</span> <span class="nx">defineDurableEffect</span> <span class="p">}</span> <span class="k">from</span> <span class="dl">"</span><span class="s2">continuant/effects</span><span class="dl">"</span><span class="p">;</span>
-
-<span class="kd">const</span> <span class="nx">payment</span> <span class="o">=</span> <span class="nf">defineDurableEffect</span><span class="p">({</span>
+<div class="language-ts highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kd">const</span> <span class="nx">payment</span> <span class="o">=</span> <span class="nf">defineDurableEffect</span><span class="p">({</span>
   <span class="na">name</span><span class="p">:</span> <span class="dl">"</span><span class="s2">payment</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">load</span><span class="p">:</span> <span class="nx">paymentStorage</span><span class="p">.</span><span class="nx">load</span><span class="p">,</span>
+  <span class="na">create</span><span class="p">:</span> <span class="nx">paymentStorage</span><span class="p">.</span><span class="nx">create</span><span class="p">,</span>
+  <span class="na">save</span><span class="p">:</span> <span class="nx">paymentStorage</span><span class="p">.</span><span class="nx">save</span><span class="p">,</span>
   <span class="na">leaseMs</span><span class="p">:</span> <span class="mi">30</span><span class="nx">_000</span><span class="p">,</span>
   <span class="na">maximumIdempotencyAgeMs</span><span class="p">:</span> <span class="mi">86</span><span class="nx">_400_000</span><span class="p">,</span>
-  <span class="nf">load</span><span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">id</span> <span class="p">})</span> <span class="p">{</span>
-    <span class="c1">// Return the stored operation using tx, or your storage service.</span>
+  <span class="na">input</span><span class="p">:</span> <span class="p">(</span><span class="na">value</span><span class="p">:</span> <span class="p">{</span> <span class="na">orderId</span><span class="p">:</span> <span class="kr">string</span><span class="p">;</span> <span class="nl">amount</span><span class="p">:</span> <span class="kr">number</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
+    <span class="k">if </span><span class="p">(</span><span class="o">!</span><span class="nx">value</span><span class="p">.</span><span class="nx">orderId</span> <span class="o">||</span> <span class="o">!</span><span class="nb">Number</span><span class="p">.</span><span class="nf">isFinite</span><span class="p">(</span><span class="nx">value</span><span class="p">.</span><span class="nx">amount</span><span class="p">)</span> <span class="o">||</span> <span class="nx">value</span><span class="p">.</span><span class="nx">amount</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="p">{</span>
+      <span class="k">throw</span> <span class="k">new</span> <span class="nc">Error</span><span class="p">(</span><span class="dl">"</span><span class="s2">Invalid payment</span><span class="dl">"</span><span class="p">);</span>
+    <span class="p">}</span>
+    <span class="k">return</span> <span class="nx">value</span><span class="p">;</span>
   <span class="p">},</span>
-  <span class="nf">create</span><span class="p">({</span> <span class="nx">tx</span><span class="p">,</span> <span class="nx">row</span> <span class="p">})</span> <span class="p">{</span>
-    <span class="c1">// Insert the row. Return it, or undefined if it already exists.</span>
-  <span class="p">},</span>
-  <span class="nf">save</span><span class="p">({</span> <span class="nx">id</span><span class="p">,</span> <span class="nx">version</span><span class="p">,</span> <span class="nx">row</span><span class="p">,</span> <span class="nx">apply</span> <span class="p">})</span> <span class="p">{</span>
-    <span class="c1">// Update only if the version matches.</span>
-    <span class="c1">// Await apply?.(tx) within the same atomic storage boundary.</span>
-    <span class="c1">// Return the saved row, or undefined on conflict.</span>
-  <span class="p">},</span>
-  <span class="nf">invoke</span><span class="p">({</span> <span class="nx">snapshot</span><span class="p">,</span> <span class="nx">idempotencyKey</span> <span class="p">})</span> <span class="p">{</span>
-    <span class="c1">// Call the service. Return a confirmed success or failure.</span>
+  <span class="nf">handle</span><span class="p">({</span> <span class="nx">input</span><span class="p">,</span> <span class="nx">idempotencyKey</span> <span class="p">})</span> <span class="p">{</span>
+    <span class="k">return</span> <span class="nf">charge</span><span class="p">(</span><span class="nx">input</span><span class="p">,</span> <span class="nx">idempotencyKey</span><span class="p">);</span>
   <span class="p">},</span>
   <span class="nf">reconcile</span><span class="p">({</span> <span class="nx">snapshot</span><span class="p">,</span> <span class="nx">idempotencyKey</span> <span class="p">})</span> <span class="p">{</span>
-    <span class="c1">// Check for success, failure, pending, or absence.</span>
+    <span class="k">return</span> <span class="nf">findCharge</span><span class="p">(</span><span class="nx">snapshot</span><span class="p">,</span> <span class="nx">idempotencyKey</span><span class="p">);</span>
   <span class="p">},</span>
 <span class="p">});</span>
 </code></pre></div></div>
 
-<p>For an immediate store, add the event declaration and dispatch after success:</p>
+<p><code class="language-plaintext highlighter-rouge">input</code> is a validation callback. It can validate or transform input synchronously or asynchronously. Its parameter determines the input accepted by direct <code class="language-plaintext highlighter-rouge">send</code>; its awaited return determines the input received by <code class="language-plaintext highlighter-rouge">handle</code> and stored in the operation’s <code class="language-plaintext highlighter-rouge">snapshot</code>. Use an <code class="language-plaintext highlighter-rouge">unknown</code> parameter and runtime checks for untrusted inputs. Borrowed references remain immutable by contract.</p>
 
-<div class="language-typescript highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c1">// Inside the machine definition:</span>
-<span class="nx">events</span><span class="p">:</span> <span class="p">{</span>
+<p><code class="language-plaintext highlighter-rouge">handle</code> returns a confirmed <code class="language-plaintext highlighter-rouge">EffectOutcome</code>: <code class="language-plaintext highlighter-rouge">{ status: "succeeded", value }</code> or <code class="language-plaintext highlighter-rouge">{ status: "failed", reason }</code>. <code class="language-plaintext highlighter-rouge">reconcile</code> returns a confirmed outcome, <code class="language-plaintext highlighter-rouge">{ status: "pending" }</code>, or <code class="language-plaintext highlighter-rouge">{ status: "absent" }</code>. The handler receives the operation ID, input, generated provider key, fingerprint, and first-attempt timestamp. It never receives a storage context.</p>
+
+<h3 id="prepare-work-in-the-machine-transaction">Prepare work in the machine transaction</h3>
+
+<p>Keep the event binding’s preparation and optional <code class="language-plaintext highlighter-rouge">onResult</code>. The binding’s <code class="language-plaintext highlighter-rouge">input</code> callback builds the initial operation ID and raw snapshot from saved transition facts. The effect’s validator checks that snapshot before Continuant fingerprints and persists it with the machine’s parsed input.</p>
+
+<div class="language-ts highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nx">events</span><span class="p">:</span> <span class="p">{</span>
   <span class="nl">requestPayment</span><span class="p">:</span> <span class="p">{</span>
     <span class="na">from</span><span class="p">:</span> <span class="p">[</span><span class="dl">"</span><span class="s2">pending</span><span class="dl">"</span><span class="p">],</span>
     <span class="na">to</span><span class="p">:</span> <span class="dl">"</span><span class="s2">paymentPending</span><span class="dl">"</span><span class="p">,</span>
@@ -260,7 +243,8 @@
         <span class="na">snapshot</span><span class="p">:</span> <span class="p">{</span> <span class="na">orderId</span><span class="p">:</span> <span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span> <span class="na">amount</span><span class="p">:</span> <span class="nx">row</span><span class="p">.</span><span class="nx">amount</span> <span class="p">},</span>
       <span class="p">}),</span>
       <span class="na">onResult</span><span class="p">:</span> <span class="p">{</span>
-        <span class="na">command</span><span class="p">:</span> <span class="p">({</span> <span class="nx">operation</span><span class="p">,</span> <span class="nx">outcome</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">({</span>
+        <span class="na">command</span><span class="p">:</span> <span class="p">({</span> <span class="nx">input</span><span class="p">,</span> <span class="nx">operation</span><span class="p">,</span> <span class="nx">outcome</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">({</span>
+          <span class="nx">input</span><span class="p">,</span>
           <span class="na">id</span><span class="p">:</span> <span class="nx">operation</span><span class="p">.</span><span class="nx">snapshot</span><span class="p">.</span><span class="nx">orderId</span><span class="p">,</span>
           <span class="na">event</span><span class="p">:</span> <span class="nx">outcome</span><span class="p">.</span><span class="nx">status</span> <span class="o">===</span> <span class="dl">"</span><span class="s2">succeeded</span><span class="dl">"</span>
             <span class="p">?</span> <span class="dl">"</span><span class="s2">paymentSucceeded</span><span class="dl">"</span>
@@ -271,18 +255,48 @@
     <span class="p">}],</span>
   <span class="p">},</span>
 <span class="p">},</span>
-<span class="nx">onTransitionSuccess</span><span class="p">:</span> <span class="p">({</span> <span class="nx">dispatch</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="nf">dispatch</span><span class="p">(),</span>
+<span class="nx">onTransitionSuccess</span><span class="p">:</span> <span class="p">({</span> <span class="nx">row</span><span class="p">,</span> <span class="nx">effects</span> <span class="p">})</span> <span class="o">=&gt;</span> <span class="p">{</span>
+  <span class="k">if </span><span class="p">(</span><span class="nx">effects</span><span class="p">.</span><span class="nf">includes</span><span class="p">(</span><span class="nx">payment</span><span class="p">.</span><span class="nx">name</span><span class="p">))</span> <span class="p">{</span>
+    <span class="nx">requestedEffects</span><span class="p">.</span><span class="nf">push</span><span class="p">({</span> <span class="na">effect</span><span class="p">:</span> <span class="nx">payment</span><span class="p">.</span><span class="nx">name</span><span class="p">,</span> <span class="na">id</span><span class="p">:</span> <span class="s2">`payment:</span><span class="p">${</span><span class="nx">row</span><span class="p">.</span><span class="nx">id</span><span class="p">}</span><span class="s2">`</span> <span class="p">});</span>
+  <span class="p">}</span>
+<span class="p">},</span>
 </code></pre></div></div>
 
-<p>Call <code class="language-plaintext highlighter-rouge">dispatch()</code> after saving, or after commit if using a database transaction.</p>
+<p><code class="language-plaintext highlighter-rouge">requestedEffects</code> above is an application collector for the current request. The success hook receives saved transition facts and a read-only array of effect names. It receives the same parsed input as the other lifecycle callbacks. Events with effects require this hook in TypeScript. Failed preparation, audit, or final checks prevent the hook. The application must roll back transactional writes on failure.</p>
 
-<p>Effect inputs must use stable IDs and snapshots so command retries refer to the same work. Completed command retries reuse existing effect records; they do not recreate missing operations.</p>
+<p>The success hook reports machine execution, not database commit. After the enclosing transaction resolves successfully, publish the collected operation references to the queue or execute them directly. Preserve the application’s durable scheduling or outbox mechanism to recover a crash between commit and queue publication. Do not call the provider or release a job to workers before commit.</p>
 
-<p><code class="language-plaintext highlighter-rouge">dispatch()</code> returns a result for each effect: <code class="language-plaintext highlighter-rouge">settled</code> with its recorded outcome, <code class="language-plaintext highlighter-rouge">busy</code>, <code class="language-plaintext highlighter-rouge">uncertain</code>, or <code class="language-plaintext highlighter-rouge">superseded</code>. Repeating dispatch returns a settled operation’s stored outcome.</p>
+<p>Nested success hooks wait for successful enclosing machine lifecycles when asynchronous context support is available. Failed ancestors suppress notifications; unrelated work can finish independently.</p>
 
-<p>Effect execution requires asynchronous context support from <code class="language-plaintext highlighter-rouge">node:async_hooks</code>, available in Bun and Node.js. Runtimes without it reject effect dispatch with <code class="language-plaintext highlighter-rouge">LIFECYCLE</code>. Machines remain usable without this support.</p>
+<h3 id="execute-prepared-work-without-replaying-the-transition">Execute prepared work without replaying the transition</h3>
 
-<p>The <code class="language-plaintext highlighter-rouge">onResult</code> builder receives <code class="language-plaintext highlighter-rouge">operation</code> and <code class="language-plaintext highlighter-rouge">outcome</code>, without <code class="language-plaintext highlighter-rouge">tx</code>. Omit <code class="language-plaintext highlighter-rouge">machine</code> to target the current machine, or add <code class="language-plaintext highlighter-rouge">machine: receipts</code> to target another machine.</p>
+<p>A worker loads the application machine definitions and selects the effect, then sends the operation ID and declaring machine:</p>
+
+<div class="language-ts highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kd">const</span> <span class="nx">execution</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">payment</span><span class="p">.</span><span class="nf">send</span><span class="p">({</span>
+  <span class="na">id</span><span class="p">:</span> <span class="nx">job</span><span class="p">.</span><span class="nx">id</span><span class="p">,</span>
+  <span class="na">machine</span><span class="p">:</span> <span class="nx">orders</span><span class="p">,</span>
+<span class="p">});</span>
+</code></pre></div></div>
+
+<p>The effect loads the persisted input. The supplied machine resolves the stored event binding and its <code class="language-plaintext highlighter-rouge">onResult</code> configuration. This works in a fresh process without the original callback and without replaying the transition. The worker needs no separate executor, registry, or public preparation method.</p>
+
+<p>Missing records reject with <code class="language-plaintext highlighter-rouge">NOT_FOUND</code>. A mismatched machine or binding rejects with <code class="language-plaintext highlighter-rouge">CONFLICT</code> before provider execution. Keep machine names, event names, binding positions, and target machine names stable for outstanding operations. Operation IDs identify logical effect work; they need not equal entity IDs.</p>
+
+<p>The result is <code class="language-plaintext highlighter-rouge">settled</code> with a confirmed outcome, <code class="language-plaintext highlighter-rouge">busy</code>, <code class="language-plaintext highlighter-rouge">uncertain</code>, or <code class="language-plaintext highlighter-rouge">superseded</code>. A repeated settled send returns its recorded outcome. Recovered attempts reconcile before repeating provider work. Confirmed absence permits retry only within provider idempotency retention, measured from the first claim. A lost response remains uncertain until reconciliation establishes an outcome. Storage and lifecycle failures reject.</p>
+
+<p><code class="language-plaintext highlighter-rouge">onResult.command</code> receives <code class="language-plaintext highlighter-rouge">{ input, operation, outcome }</code> and returns a complete command, including any input required by the target machine. Storage supplies fresh application input through <code class="language-plaintext highlighter-rouge">apply({ input })</code> within the accepted atomic outcome boundary. Omit <code class="language-plaintext highlighter-rouge">machine</code> in <code class="language-plaintext highlighter-rouge">onResult</code> to target the declaring machine, or configure another compatible machine. The outcome and routed command writes share one accepted atomic storage boundary.</p>
+
+<h3 id="invoke-directly-with-explicit-input">Invoke directly with explicit input</h3>
+
+<p>The alternative form validates supplied input and calls the handler directly:</p>
+
+<div class="language-ts highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="kd">const</span> <span class="nx">outcome</span> <span class="o">=</span> <span class="k">await</span> <span class="nx">payment</span><span class="p">.</span><span class="nf">send</span><span class="p">({</span>
+  <span class="na">id</span><span class="p">:</span> <span class="dl">"</span><span class="s2">standalone-payment</span><span class="dl">"</span><span class="p">,</span>
+  <span class="na">input</span><span class="p">:</span> <span class="p">{</span> <span class="na">orderId</span><span class="p">:</span> <span class="dl">"</span><span class="s2">order-123</span><span class="dl">"</span><span class="p">,</span> <span class="na">amount</span><span class="p">:</span> <span class="mi">5000</span> <span class="p">},</span>
+<span class="p">});</span>
+</code></pre></div></div>
+
+<p>Supply exactly one of <code class="language-plaintext highlighter-rouge">machine</code> or <code class="language-plaintext highlighter-rouge">input</code>. Direct invocation does not read or create operation records, claim ownership, reconcile, settle, or invoke a machine’s <code class="language-plaintext highlighter-rouge">onResult</code>. It returns the handler’s outcome and propagates validation or handler errors. This is an explicit invocation without the machine-backed execution guarantees, even if the ID matches an existing record. Neither form accepts <code class="language-plaintext highlighter-rouge">tx</code>.</p>
 
 <h2 id="api-reference">API reference</h2>
 
@@ -312,15 +326,23 @@
     </tr>
     <tr>
       <td><code class="language-plaintext highlighter-rouge">create</code></td>
-      <td>Persist a new row for an event with <code class="language-plaintext highlighter-rouge">from: [null]</code>.</td>
+      <td>Persist a new row for an event with <code class="language-plaintext highlighter-rouge">from: [absent]</code>.</td>
     </tr>
     <tr>
       <td><code class="language-plaintext highlighter-rouge">onTransitionSuccess</code></td>
-      <td>Handle successful machine execution and dispatch its prepared effects when storage permits.</td>
+      <td>Receive successful transition facts, parsed input, and requested effect names.</td>
     </tr>
     <tr>
       <td><code class="language-plaintext highlighter-rouge">audit</code></td>
       <td>Persist an application-defined audit entry.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">defineDurableEffect</code></td>
+      <td>Define effect storage, input validation, provider execution, and recovery.</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">effect.send</code></td>
+      <td>Execute prepared work with id + machine, or invoke directly with id + input.</td>
     </tr>
   </tbody>
 </table>
