@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { effectProtocol } from "../src/effect-protocol.js";
-
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Row } from "./database.js";
 import { effectExecutor as defineDurableEffect, effectStorage } from "./effect-storage.js";
+import { fixtureInput } from "./input-fixture.js";
 
 function gate() {
 	let release = () => {};
@@ -27,11 +27,18 @@ for (const winner of [0, 1] as const) {
 			let related = 0;
 			// Autocommit exposes stale snapshots to the conditional writer.
 			const machine = defineMachine({
+				input: fixtureInput(undefined),
 				name: "competing-decisions",
 				key: "id",
 				state: "status",
 				states: ["pending", "approved", "rejected"],
-				lock: async (tx: { worker: 0 | 1 }, id: string) => {
+				lock: async ({
+					input: { tx },
+					id,
+				}: {
+					input: { tx: { worker: 0 | 1 }; value: unknown };
+					id: string;
+				}) => {
 					const row =
 						connection
 							.query<Row, [string]>("SELECT * FROM requests WHERE id = ?")
@@ -63,10 +70,12 @@ for (const winner of [0, 1] as const) {
 			});
 			const attempts = (["approve", "reject"] as const).map((event, worker) =>
 				machine
-					.send(
-						{ worker: worker as 0 | 1 },
-						{ id: "request", event, actor: { id: "reviewer" } },
-					)
+					.send({
+						input: { tx: { worker: worker as 0 | 1 }, value: undefined },
+						id: "request",
+						event,
+						actor: { id: "reviewer" },
+					})
 					.then(
 						(row) => ({ status: "success" as const, row }),
 						(error: unknown) => ({ status: "error" as const, error }),
@@ -100,17 +109,31 @@ test("a queued duplicate sees completion after the first transaction commits", a
 	let writes = 0;
 	let locks = 0;
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "queued-duplicate",
 		key: "id",
 		state: "status",
 		states: ["pending", "approved"],
-		lock: (tx: Parameters<typeof data.lock>[0], id: string) => {
+		lock: ({
+			input: { tx },
+			id,
+		}: {
+			input: { tx: Parameters<typeof data.lock>[0]["tx"]; value: unknown };
+			id: string;
+		}) => {
 			locks++;
-			return data.lock(tx, id);
+			return data.lock({ input: { tx: tx, value: undefined }, id });
 		},
-		save: async ({ tx, id, row, from, to, idempotency }) => {
+		save: async ({ input: { tx }, id, row, from, to, idempotency }) => {
 			writes++;
-			const result = data.save(tx, id, row, from, to, undefined);
+			const result = data.save({
+				input: { tx: tx, value: undefined },
+				id,
+				row,
+				from,
+				to,
+				patch: undefined,
+			});
 			if (!idempotency) throw new Error("Missing command identity");
 			tx.connection.run("INSERT INTO commands VALUES (?, ?)", [
 				idempotency.key,
@@ -125,8 +148,9 @@ test("a queued duplicate sees completion after the first transaction commits", a
 				from: ["pending"],
 				to: "approved",
 				idempotency: {
-					identify: ({ tx, id, key, fingerprint }) => {
-						const row = data.lock(tx, id);
+					input: (input) => input.value,
+					identify: ({ input: { tx }, id, key, fingerprint }) => {
+						const row = data.lock({ input: { tx: tx, value: undefined }, id });
 						if (!row) throw new Error("Missing row");
 						const previous = tx.connection
 							.query<{ fingerprint: string }, [string]>(
@@ -160,9 +184,13 @@ test("a queued duplicate sees completion after the first transaction commits", a
 		actor: { id: "reviewer" },
 		idempotencyKey: "same-command",
 	};
-	const first = data.transaction((tx) => machine.send(tx, command));
+	const first = data.transaction((tx) =>
+		machine.send({ ...command, input: { tx: tx, value: command.input } }),
+	);
 	await saving.promise;
-	const duplicate = data.transaction((tx) => machine.send(tx, command));
+	const duplicate = data.transaction((tx) =>
+		machine.send({ ...command, input: { tx: tx, value: command.input } }),
+	);
 	expect(locks).toBe(1);
 	resume.release();
 	expect(await duplicate).toEqual(await first);
@@ -198,7 +226,7 @@ for (const oldResponseFirst of [true, false]) {
 			leaseMs: 10,
 			maximumIdempotencyAgeMs: 100,
 			clock: () => now,
-			invoke: async () => {
+			handle: async () => {
 				invocations++;
 				invoked.release();
 				await response.promise;
@@ -210,12 +238,14 @@ for (const oldResponseFirst of [true, false]) {
 				await reconciliation.promise;
 				return { status: "succeeded", value: "receipt" };
 			},
-			handoff: ({ tx }) => tx.credit(),
+			handoff: ({ input: { tx } }) => tx.credit(),
+			input: (value) => value,
 		});
-		await effect[effectProtocol].prepare(
-			{ credit: () => {} },
-			{ id: "operation", snapshot: { amount: 60 } },
-		);
+		await effect[effectProtocol].prepare({
+			input: { tx: { credit: () => {} }, value: undefined },
+			id: "operation",
+			snapshot: { amount: 60 },
+		});
 		const first = effect[effectProtocol].run("operation");
 		await invoked.promise;
 		expect((await effect[effectProtocol].run("operation")).status).toBe("busy");
@@ -261,15 +291,20 @@ for (const reconciliationEndsAt of [99, 100, 101]) {
 				now = reconciliationEndsAt;
 				return { status: "absent" };
 			},
-			invoke: () => {
+			handle: () => {
 				invocations++;
 				return { status: "succeeded", value: "receipt" };
 			},
 			handoff: () => {
 				completions++;
 			},
+			input: (value) => value,
 		});
-		await effect[effectProtocol].prepare(undefined, { id: "operation", snapshot: undefined });
+		await effect[effectProtocol].prepare({
+			input: { tx: undefined, value: undefined },
+			id: "operation",
+			snapshot: undefined,
+		});
 		const row = store.rows.get("operation");
 		if (!row) throw new Error("Missing prepared operation");
 		store.rows.set("operation", {

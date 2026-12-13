@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { fingerprint } from "../src/fingerprint.js";
 import { defineMachine } from "../src/index.js";
 import { createDatabase, type Row } from "./database.js";
+import { fixtureInput } from "./input-fixture.js";
 
 function at<T>(values: readonly T[], index: number): T {
 	const value = values[index];
@@ -30,7 +31,10 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			for (let event = 0; event < events.length; event++) {
 				at(relation, 0)[event] = true;
 				definitions[at(events, event)] = {
-					from: states.filter((_, source) => at(at(relation, source), event)),
+					from: states.filter(
+						(_, source) =>
+							source <= at(destinations, event) && at(at(relation, source), event),
+					),
 					to: at(states, at(destinations, event)),
 				};
 			}
@@ -39,22 +43,29 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			});
 			let writes = 0;
 			const machine = defineMachine({
+				input: fixtureInput((input: { delta: number }) => {
+					if (!Number.isSafeInteger(input.delta) || input.delta < 0)
+						throw new Error("Invalid input");
+					return input;
+				}),
 				name: `generated-${seed}-${model}`,
 				key: "id",
 				state: "status",
 				states,
 				lock: data.lock,
-				input: (input: { delta: number }) => {
-					if (!Number.isSafeInteger(input.delta) || input.delta < 0)
-						throw new Error("Invalid input");
-					return input;
-				},
 				authorize: ({ actor }) => {
 					if (actor.id !== "allowed") throw new Error("Denied");
 				},
-				save: ({ tx, id, row, from, to }) => {
+				save: ({ input: { tx }, id, row, from, to }) => {
 					writes++;
-					return data.save(tx, id, row, from, to, { count: row.count + 1 });
+					return data.save({
+						input: { tx: tx, value: undefined },
+						id,
+						row,
+						from,
+						to,
+						patch: { count: row.count + 1 },
+					});
 				},
 				events: definitions,
 			});
@@ -64,16 +75,20 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 				const event = random(events.length);
 				const allowed = random(5) !== 0;
 				const valid = random(7) !== 0;
-				const expected = at(at(relation, source), event) && allowed && valid;
+				const expected =
+					source <= at(destinations, event) &&
+					at(at(relation, source), event) &&
+					allowed &&
+					valid;
 				let result: Awaited<ReturnType<typeof machine.send>> | undefined;
 				let failure: unknown;
 				try {
 					result = await data.transaction((tx) =>
-						machine.send(tx, {
+						machine.send({
+							input: { tx: tx, value: { delta: valid ? random(100) : -1 } },
 							id: "request",
 							event: at(events, event),
 							actor: { id: allowed ? "allowed" : "denied" },
-							input: { delta: valid ? random(100) : -1 },
 						}),
 					);
 				} catch (error) {
@@ -104,15 +119,22 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 		});
 		let writes = 0;
 		const machine = defineMachine({
+			input: fixtureInput((input: { delta: number }) => input),
 			name: "generated-idempotency",
 			key: "id",
 			state: "status",
 			states: ["pending"],
 			lock: data.lock,
-			input: (input: { delta: number }) => input,
-			save: ({ tx, id, row, from, to, patch, idempotency }) => {
+			save: ({ input: { tx }, id, row, from, to, patch, idempotency }) => {
 				if (!idempotency) throw new Error("Missing command identity");
-				const saved = data.save(tx, id, row, from, to, patch);
+				const saved = data.save({
+					input: { tx: tx, value: undefined },
+					id,
+					row,
+					from,
+					to,
+					patch,
+				});
 				if (!saved) return undefined;
 				tx.connection.run("INSERT INTO commands VALUES (?, ?, ?)", [
 					idempotency.key,
@@ -126,9 +148,12 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 				add: {
 					from: ["pending"],
 					to: "pending",
-					patch: ({ row, input }) => ({ count: row.count + input.delta }),
+					patch: ({ input: { value: input }, row }) => ({
+						count: row.count + input.delta,
+					}),
 					idempotency: {
-						identify: ({ tx, id, key, fingerprint }) => {
+						input: (input) => input.value,
+						identify: ({ input: { tx }, id, key, fingerprint }) => {
 							const previous = tx.connection
 								.query<{ fingerprint: string; count: number }, [string]>(
 									"SELECT fingerprint, count FROM commands WHERE key = ?",
@@ -168,11 +193,11 @@ for (const seed of [1, 42, 0xdeadbeef, 0xffffffff]) {
 			let failure: unknown;
 			try {
 				result = await data.transaction((tx) =>
-					machine.send(tx, {
+					machine.send({
+						input: { tx: tx, value: { delta } },
 						id: "request",
 						event: "add",
 						actor: { id: "actor" },
-						input: { delta },
 						idempotencyKey: key,
 					}),
 				);
@@ -219,11 +244,21 @@ test("generated fingerprint records preserve ordering laws and reject changed da
 test("a mismatched locked identity rejects before any transition callback", async () => {
 	const calls: string[] = [];
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "locked-identity",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, _id: string) => ({ id: "other", status: "pending" }),
+		lock: ({
+			input: { tx: _tx },
+			id: _id,
+		}: {
+			input: { tx: object; value: unknown };
+			id: string;
+		}) => ({
+			id: "other",
+			status: "pending",
+		}),
 		authorize: () => {
 			calls.push("authorize");
 		},
@@ -240,14 +275,12 @@ test("a mismatched locked identity rejects before any transition callback", asyn
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	await expect(
-		machine.send(
-			{},
-			{
-				id: "requested",
-				event: "finish",
-				actor: { id: "actor" },
-			},
-		),
+		machine.send({
+			input: { tx: {}, value: undefined },
+			id: "requested",
+			event: "finish",
+			actor: { id: "actor" },
+		}),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(calls).toEqual([]);
 });
@@ -255,11 +288,18 @@ test("a mismatched locked identity rejects before any transition callback", asyn
 test("conditional writer conflicts reject without reporting transition success", async () => {
 	let successes = 0;
 	const machine = defineMachine({
+		input: fixtureInput(undefined),
 		name: "writer-conflict",
 		key: "id",
 		state: "status",
 		states: ["pending", "done"],
-		lock: (_tx: object, id: string) => ({ id, status: "pending" }),
+		lock: ({
+			input: { tx: _tx },
+			id,
+		}: {
+			input: { tx: object; value: unknown };
+			id: string;
+		}) => ({ id, status: "pending" }),
 		save: () => undefined,
 		onTransitionSuccess: () => {
 			successes++;
@@ -267,14 +307,12 @@ test("conditional writer conflicts reject without reporting transition success",
 		events: { finish: { from: ["pending"], to: "done" } },
 	});
 	await expect(
-		machine.send(
-			{},
-			{
-				id: "one",
-				event: "finish",
-				actor: { id: "actor" },
-			},
-		),
+		machine.send({
+			input: { tx: {}, value: undefined },
+			id: "one",
+			event: "finish",
+			actor: { id: "actor" },
+		}),
 	).rejects.toMatchObject({ code: "CONFLICT" });
 	expect(successes).toBe(0);
 });

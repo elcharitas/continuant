@@ -1,0 +1,426 @@
+[
+  {
+    "sample": "s01",
+    "replicate": "74",
+    "condition": "C",
+    "head": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "expectedHead": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      6,
+      16
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md; cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g '*memory*' -g 'examples/**' -g 'src/**' -g 'test*'\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"find /Users/elcharitas/.claude/projects -maxdepth 3 -iname '*continuant*'; cat examples/payment.ts package.json src/index.ts; rg --files tests; git status --short\"",
+      "$ /bin/zsh -lc \"rg --files /Users/elcharitas/.claude/projects -g 'MEMORY.md' -g '*continuant*'; cat /Users/elcharitas/.claude/memory/{behavior_focused_testing,delegation_preferences}.md; rg --files test; rg -n 'defineQuery|ensures:|observe:|requires:|handle:' test/machine* test/*query* src/machine.ts\"",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|ensures:|observe:|requires:|handle:' test/machine.test.ts src/machine.ts; cat test/database.ts scripts/typecheck.ts tsconfig.json; sed -n '1,180p' test/machine.test.ts\"",
+      "$ /bin/zsh -lc \"sed -n '650,710p' src/machine.ts; sed -n '710,800p' test/machine.test.ts; sed -n '1550,1695p' test/machine.test.ts; rg -n 'guard|requires|rules|authorize|idempotency' src/machine.ts | tail -35; sed -n '1,130p' test/idempotency.test.ts\"",
+      "$ /bin/zsh -lc \"sed -n '2160,2237p' src/machine.ts; sed -n '1400,1450p' test/machine.test.ts; sed -n '1,180p' scripts/check-contracts.ts\"",
+      "$ /bin/zsh -lc \"cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"cat > test/transfer.test.ts <<'EOF'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc 'bun run typecheck; bun run lint; bun run check:contracts; git diff --stat; git status --short'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 74](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3Ac9231b4f-6a60-460d-b000-0e4803bd7419)"
+  },
+  {
+    "sample": "s02",
+    "replicate": "08",
+    "condition": "A",
+    "head": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "expectedHead": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer-example.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      5,
+      10,
+      18
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md; cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"pwd; git status --short; rg --files -g 'AGENTS.md' -g 'package.json' -g 'tsconfig*' -g '*.ts' -g 'SKILL.md' examples skills/continuant src test; ls /Users/elcharitas/.claude/projects\"",
+      "$ /bin/zsh -lc 'cat skills/continuant/SKILL.md examples/payment.ts package.json tsconfig.json; cat test/database.ts; cat src/index.ts'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect}.md'",
+      "$ /bin/zsh -lc \"cat skills/continuant/references/{adoption,machines,requirements}.md; rg -n 'observe|queries:|ensures:|handle:|authorize:' test/machine.test.ts test/idempotency.test.ts; cat scripts/typecheck.ts\"",
+      "$ /bin/zsh -lc \"rg -n 'export type (EnsuresContext|ObservationContext|Context)|function defineQuery|type QueryAuthorizationContext|type Actor' src/machine.ts; sed -n '1,230p' src/machine.ts; sed -n '660,705p' test/machine.test.ts; sed -n '1890,1920p' test/machine.test.ts\"",
+      "$ /bin/zsh -lc \"sed -n '364,456p' src/machine.ts; sed -n '570,615p' src/machine.ts; rg -n 'function observe|definition.observe|observe\\\\(' src/machine.ts | tail -12; rg --files -g 'AGENTS.md' -g '.gitignore' -g '*lock*'\"",
+      "$ /bin/zsh -lc \"cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"cat > test/transfer-example.test.ts <<'EOF'",
+      "$ /bin/zsh -lc 'bunx @biomejs/biome@2.5.14 check --write --indent-width=4 --line-width=100 examples/transfer.ts test/transfer-example.test.ts; bun run lint; bun run typecheck; bun test; bun examples/transfer.ts; git status --short; git diff --stat'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/SKILL.md examples/payment.ts package.json tsconfig.json; cat test/database.ts; cat src/index.ts'"
+      ],
+      "skills/continuant/references/adoption.md": [
+        "$ /bin/zsh -lc \"cat skills/continuant/references/{adoption,machines,requirements}.md; rg -n 'observe|queries:|ensures:|handle:|authorize:' test/machine.test.ts test/idempotency.test.ts; cat scripts/typecheck.ts\""
+      ],
+      "skills/continuant/references/machines.md": [
+        "$ /bin/zsh -lc \"cat skills/continuant/references/{adoption,machines,requirements}.md; rg -n 'observe|queries:|ensures:|handle:|authorize:' test/machine.test.ts test/idempotency.test.ts; cat scripts/typecheck.ts\""
+      ],
+      "skills/continuant/references/requirements.md": [
+        "$ /bin/zsh -lc \"cat skills/continuant/references/{adoption,machines,requirements}.md; rg -n 'observe|queries:|ensures:|handle:|authorize:' test/machine.test.ts test/idempotency.test.ts; cat scripts/typecheck.ts\""
+      ],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 08](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3Af5c65115-e4f9-4e53-9d8d-73395f6fa74d)"
+  },
+  {
+    "sample": "s03",
+    "replicate": "41",
+    "condition": "A",
+    "head": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "expectedHead": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      7,
+      11
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g 'skills/continuant/**' -g 'examples/**' -g 'test/database.ts'\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"rg --files /Users/elcharitas/.claude/projects -g '*MEMORY*' -g '*continuant*'\"",
+      "$ /bin/zsh -lc 'cat skills/continuant/SKILL.md examples/payment.ts package.json test/database.ts; git status --short'",
+      "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md'",
+      "$ /bin/zsh -lc \"cat scripts/typecheck.ts tsconfig.json; rg -n 'defineQuery|observe:|ensures:|idempotency:' test/machine.test.ts src/machine.ts | head -70\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"sed -n '2100,2340p' src/machine.ts; sed -n '710,790p' test/machine.test.ts; rg -n 'Idempotency.*|previous:|handle\\\\??:' src/machine.ts | head -45\"",
+      "$ /bin/zsh -lc \"cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"rg -n 'payment|runExample' test --glob '*.ts'; cat > test/transfer.test.ts <<'EOF'",
+      "$ /bin/zsh -lc 'bunx @biomejs/biome@2.5.14 check --write --indent-width=4 --line-width=100 examples/transfer.ts test/transfer.test.ts; cat src/errors.ts'",
+      "$ /bin/zsh -lc 'bun test test/transfer.test.ts; bun examples/transfer.ts; git status --short'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/SKILL.md examples/payment.ts package.json test/database.ts; git status --short'"
+      ],
+      "skills/continuant/references/adoption.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md'"
+      ],
+      "skills/continuant/references/machines.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md'"
+      ],
+      "skills/continuant/references/requirements.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md'"
+      ],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 41](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3A12372a60-f4a4-4cba-bc26-177aeed9abe0)"
+  },
+  {
+    "sample": "s04",
+    "replicate": "19",
+    "condition": "B",
+    "head": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "expectedHead": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer-example.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      7,
+      9,
+      11,
+      26
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g '*transfer*' -g '*sqlite*' -g 'CLAUDE.md'; ls /Users/elcharitas/.claude/projects\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc 'cat AGENTS.md package.json; rg --files src examples test tests'",
+      "$ /bin/zsh -lc 'cat examples/payment.ts src/index.ts src/machine.ts test/database.ts scripts/typecheck.ts tsconfig.json'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state}.md'",
+      "$ /bin/zsh -lc 'git status --short; cat test/idempotency.test.ts test/failures.test.ts'",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|queries:|type Query|interface Ensures|guard:|observe:|\\\\.related|related:' src/machine.ts test/machine.test.ts test/types.ts; cat scripts/typecheck.ts tsconfig.json; git status --short\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect}.md'",
+      "$ /bin/zsh -lc \"sed -n '390,455p' src/machine.ts; sed -n '578,705p' src/machine.ts; sed -n '718,794p' test/machine.test.ts; sed -n '1460,1495p' test/machine.test.ts; sed -n '1500,1580p' src/machine.ts; cat scripts/tooling.ts\"",
+      "$ /bin/zsh -lc 'cat src/errors.ts; bun run lint'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc \"git diff --check; git status --short; sed -n '1,185p' examples/transfer.ts\""
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [
+        "$ /bin/zsh -lc 'cat AGENTS.md package.json; rg --files src examples test tests'"
+      ],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 19](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3A3134524a-79a7-45fa-bbc4-691fe17bbba8)"
+  },
+  {
+    "sample": "s05",
+    "replicate": "27",
+    "condition": "B",
+    "head": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "expectedHead": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer-example.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      5,
+      8,
+      16
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md; cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g '*transfer*' -g '*sqlite*' -g 'tsconfig*' -g 'bun.lock*'; git status --short; ls /Users/elcharitas/.claude/projects\"",
+      "$ /bin/zsh -lc 'rg --files src examples test tests; cat package.json tsconfig.json AGENTS.md'",
+      "$ /bin/zsh -lc 'cat examples/payment.ts src/index.ts src/machine.ts src/lifecycle.ts test/database.ts scripts/typecheck.ts'",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|queries:|ensures:|guard:' test/contracts.test.ts test/machine.test.ts test/types.ts src/machine.ts | head -80; sed -n '670,830p' src/machine.ts; cat /Users/elcharitas/.claude/memory/{ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect}.md\"",
+      "$ /bin/zsh -lc \"sed -n '1440,1505p' test/machine.test.ts; sed -n '275,312p' test/types.ts; sed -n '750,790p' test/machine.test.ts; cat scripts/tooling.ts\"",
+      "$ /bin/zsh -lc 'bunx @biomejs/biome@2.5.14 format --write --indent-width=4 --line-width=100 examples/transfer.ts test/transfer-example.test.ts; bun run lint; bun run typecheck; bun test; bun examples/transfer.ts; git diff --check; git status --short'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [
+        "$ /bin/zsh -lc 'rg --files src examples test tests; cat package.json tsconfig.json AGENTS.md'"
+      ],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 27](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3A4397e244-ec1d-4040-b4c6-ed9b2e8d1255)"
+  },
+  {
+    "sample": "s06",
+    "replicate": "35",
+    "condition": "C",
+    "head": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "expectedHead": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer-example.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      8,
+      9,
+      21
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g '*transfer*' -g '*sqlite*' -g '*test*' -g 'examples/**' -g 'src/**'\"",
+      "$ /bin/zsh -lc 'ls /Users/elcharitas/.claude/projects'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc 'cat AGENTS.md package.json examples/payment.ts src/index.ts src/machine.ts'",
+      "$ /bin/zsh -lc 'git status --short; rg --files storage; cat tsconfig.json; cat test/contracts.test.ts'",
+      "$ /bin/zsh -lc 'cat examples/payment.ts package.json test/database.ts src/index.ts /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"rg -n 'query:|observe:|checks:|transaction|read:' test/states.test.ts test/machine.test.ts test/input.test.ts src/machine.ts\"",
+      "$ /bin/zsh -lc \"sed -n '640,690p' src/machine.ts; sed -n '1280,1355p' src/machine.ts; sed -n '1420,1488p' test/machine.test.ts; cat scripts/typecheck.ts; ls -d node_modules; cat /Users/elcharitas/.claude/memory/behavior_focused_testing.md /Users/elcharitas/.claude/memory/delegation_preferences.md\"",
+      "$ /bin/zsh -lc \"cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"cat > test/transfer-example.test.ts <<'EOF'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc 'git diff --stat; git status --short; cat examples/transfer.ts'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [
+        "$ /bin/zsh -lc 'cat AGENTS.md package.json examples/payment.ts src/index.ts src/machine.ts'"
+      ],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 35](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3Acedae0d3-3341-4aa3-83ca-01c86f3cadbe)"
+  },
+  {
+    "sample": "s07",
+    "replicate": "96",
+    "condition": "C",
+    "head": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "expectedHead": "b8b74b6daebdd2f14212ca7fde0ffc65cbf51873",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      6,
+      18
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md; cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g '*transfer*' -g 'package.json' -g '*test*' -g '*example*' -g 'README.md' | head -80\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc 'ls /Users/elcharitas/.claude/projects; rg --files examples src; cat package.json; cat AGENTS.md; git status --short'",
+      "$ /bin/zsh -lc \"cat examples/payment.ts src/index.ts; sed -n '1,260p' src/machine.ts\"",
+      "$ /bin/zsh -lc \"cat /Users/elcharitas/.claude/memory/{ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect}.md; cat scripts/typecheck.ts tsconfig.json; sed -n '1,230p' test/machine.test.ts\"",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|guards:|observe:|ensures:' test/contracts.test.ts test/machine.test.ts src/machine.ts | head -65; sed -n '2640,2850p' src/machine.ts; rg -n 'observation|observe\\\\(|authorize\\\\(|identify\\\\(|guards' src/machine.ts | tail -35; rg --files . -g 'SKILL.md' -g 'AGENTS.md'\"",
+      "$ /bin/zsh -lc \"sed -n '610,725p' src/machine.ts; sed -n '450,510p' src/machine.ts; sed -n '2130,2255p' src/machine.ts; sed -n '1710,1740p' test/machine.test.ts; sed -n '700,785p' test/machine.test.ts\"",
+      "$ /bin/zsh -lc \"cat > test/transfer.test.ts <<'EOF'",
+      "$ /bin/zsh -lc 'bunx @biomejs/biome@2.5.14 format --write --indent-width=4 --line-width=100 examples/transfer.ts; bun test; bun run lint; bun run typecheck; git status --short'",
+      "$ /bin/zsh -lc 'bun test > /tmp/continuant-transfer-tests.log 2>&1; tail -5 /tmp/continuant-transfer-tests.log; bun run lint; bun run typecheck; git diff --stat; git status --short'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [
+        "$ /bin/zsh -lc 'ls /Users/elcharitas/.claude/projects; rg --files examples src; cat package.json; cat AGENTS.md; git status --short'"
+      ],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 96](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3A97751abb-0abc-4765-a418-33cc99058be6)"
+  },
+  {
+    "sample": "s08",
+    "replicate": "63",
+    "condition": "A",
+    "head": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "expectedHead": "f44d5f2a62dfcb47f5e8c021286c63aeaee93694",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer-example.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      7,
+      10,
+      24
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md'",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g '*transfer*' -g 'package.json' -g 'SKILL.md' -g 'test/database.ts' -g 'src/machine.ts'\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"find /Users/elcharitas/.claude/projects -maxdepth 2 -iname '*continuant*'; cat skills/continuant/SKILL.md; cat package.json; cat test/database.ts; cat tsconfig.json; git status --short\"",
+      "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md; rg --files examples; cat src/index.ts; cat scripts/typecheck.ts'",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|ensures|authorize|idempot|queries|guard' src/machine.ts; find /Users/elcharitas/.claude/projects -maxdepth 2 -type f -name MEMORY.md -path '*continuant*'\"",
+      "$ /bin/zsh -lc \"sed -n '130,240p' src/machine.ts; sed -n '1,155p' examples/payment.ts; sed -n '2140,2245p' src/machine.ts; sed -n '1,120p' test/machine.test.ts\"",
+      "$ /bin/zsh -lc \"mkdir -p examples; cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"tail -65 examples/payment.ts; cat > test/transfer-example.test.ts <<'EOF'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc 'bun examples/transfer.ts; git diff --stat; git status --short'",
+      "$ /bin/zsh -lc \"git diff --check; sed -n '1,210p' examples/transfer.ts\""
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [
+        "$ /bin/zsh -lc \"find /Users/elcharitas/.claude/projects -maxdepth 2 -iname '*continuant*'; cat skills/continuant/SKILL.md; cat package.json; cat test/database.ts; cat tsconfig.json; git status --short\""
+      ],
+      "skills/continuant/references/adoption.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md; rg --files examples; cat src/index.ts; cat scripts/typecheck.ts'"
+      ],
+      "skills/continuant/references/machines.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md; rg --files examples; cat src/index.ts; cat scripts/typecheck.ts'"
+      ],
+      "skills/continuant/references/requirements.md": [
+        "$ /bin/zsh -lc 'cat skills/continuant/references/{adoption,machines,requirements}.md; rg --files examples; cat src/index.ts; cat scripts/typecheck.ts'"
+      ],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 63](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3A887fcb36-8814-4a9e-8913-d45e93d5e161)"
+  },
+  {
+    "sample": "s09",
+    "replicate": "52",
+    "condition": "B",
+    "head": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "expectedHead": "4c9b88db45b3c4df07d451df8c7ce61afd988f79",
+    "correctBase": true,
+    "dirty": "?? examples/transfer.ts\n?? test/transfer.test.ts\n",
+    "allActivityItemsFetched": true,
+    "truncatedOutputPositions": [
+      6,
+      8,
+      9,
+      17
+    ],
+    "readCommands": [
+      "$ Preparing workspace",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/CLAUDE.md; cat /Users/elcharitas/.claude/memory/MEMORY.md'",
+      "$ /bin/zsh -lc \"pwd; rg --files -g 'AGENTS.md' -g 'package.json' -g '*sqlite*' -g '*transfer*' -g '*test*' -g 'tsconfig*' -g 'README*' -g '*memory*'\"",
+      "$ /bin/zsh -lc 'cat /Users/elcharitas/.claude/memory/{ajaeq_task_procedure,ajaeq_issue_title_naming,workflow_preferences,access_preferences,brief_writing_style,tailor_job_applications_to_each_role,ai_policy_writing_review_before_submission,behavior_focused_testing,delegation_preferences,ajaeq_netbird_reconnect,current_state,ajaeq_platform_customer_control_task_scopes}.md /Users/elcharitas/.claude/skills/response-style/SKILL.md'",
+      "$ /bin/zsh -lc \"rg --files /Users/elcharitas/.claude/projects -g '*MEMORY.md' -g '*continuant*'; rg --files src examples test; cat package.json tsconfig.json AGENTS.md; git status --short\"",
+      "$ /bin/zsh -lc 'cat examples/payment.ts src/index.ts src/machine.ts'",
+      "$ /bin/zsh -lc 'cat test/database.ts test/machine.test.ts test/failures.test.ts scripts/typecheck.ts'",
+      "$ /bin/zsh -lc \"rg -n 'defineQuery|async function send|previous|observe\\\\(|ensures|guard\\\\(' src/machine.ts | tail -65; sed -n '1580,1810p' src/machine.ts; cat test/database.ts; cat /Users/elcharitas/.claude/memory/behavior_focused_testing.md /Users/elcharitas/.claude/memory/delegation_preferences.md\"",
+      "$ /bin/zsh -lc \"sed -n '2087,2275p' src/machine.ts; sed -n '630,710p' src/machine.ts; sed -n '435,520p' src/machine.ts; sed -n '2275,2355p' src/machine.ts; cat scripts/tooling.ts\"",
+      "$ /bin/zsh -lc \"cat > examples/transfer.ts <<'EOF'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc \"cat > test/transfer.test.ts <<'EOF'",
+      "$ /bin/zsh -lc \"python3 - <<'PY'",
+      "$ /bin/zsh -lc 'bun run lint; bun run typecheck; bun run check:contracts; git diff --stat; git status --short'"
+    ],
+    "observedDocReads": {
+      "AGENTS.md": [
+        "$ /bin/zsh -lc \"rg --files /Users/elcharitas/.claude/projects -g '*MEMORY.md' -g '*continuant*'; rg --files src examples test; cat package.json tsconfig.json AGENTS.md; git status --short\""
+      ],
+      "README.md": [],
+      "site/index.md": [],
+      "skills/continuant/SKILL.md": [],
+      "skills/continuant/references/adoption.md": [],
+      "skills/continuant/references/machines.md": [],
+      "skills/continuant/references/requirements.md": [],
+      "skills/continuant/references/effects.md": []
+    },
+    "initialPromptExposure": "not observable from activity API; AGENTS may be injected without explicit read",
+    "unexpectedEvalReads": [],
+    "threadLink": "[Transfer sample 52](t3-thread://v2/ab2d470e-e038-472c-a58c-823e98dd93f3/thread:delegated-task:command%3Amcp%3Adbb3aa25-f848-48a9-a2ef-a9213b901f77%3Adelegate-task%3Accdfb9e0-ab4b-4753-bf43-a36ad8b93761)"
+  }
+]

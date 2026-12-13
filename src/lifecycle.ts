@@ -2,6 +2,7 @@ import { ContinuantError } from "./errors.js";
 
 type Frame = {
 	active: boolean;
+	notifying: boolean;
 	failed: boolean;
 	parent: Frame | undefined;
 	successes: (() => Promise<void>)[];
@@ -39,7 +40,13 @@ export async function machineLifecycle<T>(
 		await success?.();
 		return result;
 	}
-	const frame: Frame = { active: true, failed: false, parent: context.getStore(), successes: [] };
+	const frame: Frame = {
+		active: true,
+		notifying: false,
+		failed: false,
+		parent: context.getStore(),
+		successes: [],
+	};
 	const result = await context.run(frame, async () => {
 		try {
 			return await work();
@@ -52,12 +59,22 @@ export async function machineLifecycle<T>(
 	});
 	if (success) frame.successes.push(success);
 	let parent = frame.parent;
-	while (parent && !parent.active) {
+	while (parent && !parent.active && !parent.notifying) {
 		if (parent.failed) return result;
 		parent = parent.parent;
 	}
 	if (parent) parent.successes.push(...frame.successes);
-	else for (const callback of frame.successes) await callback();
+	else {
+		frame.notifying = true;
+		try {
+			for (const callback of frame.successes) await callback();
+		} catch (error) {
+			frame.failed = true;
+			throw error;
+		} finally {
+			frame.notifying = false;
+		}
+	}
 	return result;
 }
 

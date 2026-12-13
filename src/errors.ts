@@ -1,7 +1,5 @@
 /**
  * Stable failure categories for handling errors without matching text.
- * LIFECYCLE prevents effect execution inside active machines or
- * when the runtime cannot track asynchronous execution contexts.
  */
 export type ErrorCode =
 	| "DEFINITION"

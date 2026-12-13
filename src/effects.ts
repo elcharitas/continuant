@@ -1,11 +1,20 @@
-import { type DurableEffect, effectProtocol } from "./effect-protocol.js";
+import {
+	type DurableEffect,
+	type EffectCommand,
+	type EffectHandoffContext,
+	type EffectInput,
+	effectProtocol,
+	machineProtocol,
+} from "./effect-protocol.js";
 import { ContinuantError } from "./errors.js";
 
 export type {
 	DurableEffect,
+	EffectCommand,
 	EffectDispatchResult,
 	EffectExecution,
 	EffectInput,
+	EffectMachine,
 	EffectResultContext,
 } from "./effect-protocol.js";
 
@@ -87,6 +96,13 @@ export type EffectOperation<Snapshot> = {
 };
 
 /**
+ * Provider handler input and generated execution metadata, without a machine context.
+ */
+export type EffectHandlerContext<Input> = Omit<EffectOperation<Input>, "snapshot"> & {
+	readonly input: Readonly<Input>;
+};
+
+/**
  * Application-persisted state managed by Continuant.
  * Preserve generated metadata and use version for conditional writes.
  * Prepared records have no lease or first attempt timestamp.
@@ -124,34 +140,34 @@ export type EffectRecord<Snapshot, Result> = Omit<EffectOperation<Snapshot>, "fi
 
 /**
  * Application storage contract for durable effect records.
- * Creation shares the machine storage context; later writes own atomicity.
+ * Creation shares the machine input; later writes own atomicity.
  */
-export type EffectStorage<Tx, Snapshot, Result> = {
+export type EffectStorage<Preparation, Snapshot, Result> = {
 	/**
-	 * Return the record or undefined. Preparation supplies tx; dispatch
-	 * loads saved work without a machine storage context.
-	 * @param context Operation identity and optional preparation tx.
+	 * Return the record or undefined. Preparation supplies input; execution
+	 * loads saved work without a machine input.
+	 * @param context Operation identity and optional preparation input.
 	 */
 	readonly load: (context: {
 		/**
-		 * Caller-owned storage context; omitted when dispatch loads work.
+		 * Application-defined preparation input; omitted when execution loads work.
 		 */
-		readonly tx?: Tx;
+		readonly input?: Preparation;
 		/**
 		 * Stable application identity of the effect operation.
 		 */
 		readonly id: string;
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
 	/**
-	 * Insert the generated prepared record using the supplied machine tx.
+	 * Insert the generated prepared record using the supplied machine input.
 	 * Return it on success or undefined on a creation conflict.
 	 * @param context New record inputs and caller-owned storage context.
 	 */
 	readonly create: (context: {
 		/**
-		 * Caller-owned storage context used to prepare the effect.
+		 * Parsed machine input used during preparation.
 		 */
-		readonly tx: Tx;
+		readonly input: Preparation;
 		/**
 		 * Generated effect record to persist without changing its metadata.
 		 */
@@ -159,7 +175,7 @@ export type EffectStorage<Tx, Snapshot, Result> = {
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
 	/**
 	 * Atomically replace the record only if its stored version matches.
-	 * Await apply(tx), when present, exactly once in the same atomic storage
+	 * Await apply({ input }), when present, exactly once in the same atomic storage
 	 * boundary as the update; leave both writes unaccepted on failure.
 	 * Return the saved record, or undefined on conflict without apply.
 	 * @param context Expected version, replacement record, and optional handoff.
@@ -180,58 +196,107 @@ export type EffectStorage<Tx, Snapshot, Result> = {
 		/**
 		 * Await once with the accepted save transaction shared by settlement
 		 * and business writes. Do not call when the conditional write conflicts.
-		 * @param tx Storage context shared by settlement and the routed machine command.
+		 * @param context Storage context shared by settlement and the routed command.
 		 */
-		readonly apply?: (tx: Tx) => Promise<void>;
+		readonly apply?: (context: { readonly input: Preparation }) => Promise<void>;
 	}) => Awaitable<EffectRecord<Snapshot, Result> | undefined>;
 };
+
+type EffectDefinition<Snapshot, Result, Preparation, Input, Name extends string> = EffectStorage<
+	Preparation,
+	Snapshot,
+	Result
+> & {
+	/**
+	 * Stable effect name included in fingerprints and provider keys.
+	 */
+	readonly name: Name;
+	/**
+	 * Positive ownership duration in milliseconds.
+	 * Expired claims require reconciliation before repeating provider work.
+	 */
+	readonly leaseMs: number;
+	/**
+	 * Provider retention from first claim, in milliseconds.
+	 * Must exceed leaseMs; absent work beyond retention remains uncertain.
+	 */
+	readonly maximumIdempotencyAgeMs: number;
+	/** Validate or transform raw provider input before execution. */
+	readonly input: (input: Input) => Awaitable<Snapshot>;
+	/**
+	 * Call the provider with the stable generated identity and snapshot.
+	 * Return confirmed success or failure; throws become uncertainty.
+	 * @param context Generated provider identity and validated input, without a machine context.
+	 */
+	readonly handle: (
+		context: EffectHandlerContext<NoInfer<Snapshot>>,
+	) => Awaitable<EffectOutcome<Result>>;
+	/**
+	 * Look up the provider operation before repeating recovered work.
+	 * Return success, failure, pending, or confirmed absence.
+	 * @param operation Stable identity of the uncertain provider work.
+	 */
+	readonly reconcile: (operation: EffectOperation<Snapshot>) => Awaitable<Reconciliation<Result>>;
+	/**
+	 * Millisecond clock for leases and retention; defaults to Date.now.
+	 */
+	readonly clock?: () => number;
+};
+
+type OutcomeValue<Outcome> =
+	Awaited<Outcome> extends infer Confirmed
+		? Confirmed extends { readonly status: "succeeded"; readonly value: infer Value }
+			? Value
+			: never
+		: never;
 
 /**
  * Define durable provider work for machine event declarations.
  * Continuant owns preparation, claims, recovery, and settlement.
  * Storage must enforce conditional versions and atomic handoff writes.
- * Provider calls run outside machine lifecycles via dispatch.
- * Async context support is required; unsupported runtimes reject dispatch.
+ * Provider calls run outside machine lifecycles via machine-backed send.
+ * Async context support is required; unsupported runtimes reject machine-backed execution.
  * Reconcile uncertain work before retries and respect provider retention.
  * @param definition Provider callbacks, timing, and atomic storage hooks.
- * @returns An opaque effect handle for machine event declarations.
+ * @returns An effect with direct and machine-backed send overloads.
  */
-export function defineDurableEffect<Snapshot, Result, Tx>(
-	definition: EffectStorage<Tx, Snapshot, Result> & {
-		/**
-		 * Stable effect name included in fingerprints and provider keys.
-		 */
-		readonly name: string;
-		/**
-		 * Positive ownership duration in milliseconds.
-		 * Expired claims require reconciliation before repeating provider work.
-		 */
-		readonly leaseMs: number;
-		/**
-		 * Provider retention from first claim, in milliseconds.
-		 * Must exceed leaseMs; absent work beyond retention remains uncertain.
-		 */
-		readonly maximumIdempotencyAgeMs: number;
-		/**
-		 * Call the provider with the stable generated identity and snapshot.
-		 * Return confirmed success or failure; throws become uncertainty.
-		 * @param operation Generated provider identity and original snapshot.
-		 */
-		readonly invoke: (operation: EffectOperation<Snapshot>) => Awaitable<EffectOutcome<Result>>;
-		/**
-		 * Look up the provider operation before repeating recovered work.
-		 * Return success, failure, pending, or confirmed absence.
-		 * @param operation Stable identity of the uncertain provider work.
-		 */
-		readonly reconcile: (
-			operation: EffectOperation<Snapshot>,
-		) => Awaitable<Reconciliation<Result>>;
-		/**
-		 * Millisecond clock for leases and retention; defaults to Date.now.
-		 */
-		readonly clock?: () => number;
+export function defineDurableEffect<
+	Snapshot,
+	Outcome extends Awaitable<EffectOutcome<unknown>>,
+	Preparation,
+	Reconciled extends Awaitable<Reconciliation<unknown>>,
+	Input = Snapshot,
+	const Name extends string = string,
+>(
+	definition: Omit<
+		EffectDefinition<Snapshot, unknown, Preparation, Input, Name>,
+		"load" | "handle" | "reconcile"
+	> & {
+		readonly load: (context: {
+			readonly input?: Preparation;
+			readonly id: string;
+		}) => Awaitable<undefined>;
+		readonly handle: (context: EffectHandlerContext<NoInfer<Snapshot>>) => Outcome;
+		readonly reconcile: (operation: EffectOperation<NoInfer<Snapshot>>) => Reconciled;
 	},
-): DurableEffect<Tx, Snapshot, Result> {
+): DurableEffect<Preparation, Snapshot, OutcomeValue<Outcome | Reconciled>, Input, Name>;
+export function defineDurableEffect<
+	Snapshot,
+	Result,
+	Preparation,
+	Input = Snapshot,
+	const Name extends string = string,
+>(
+	definition: EffectDefinition<Snapshot, Result, Preparation, Input, Name>,
+): DurableEffect<Preparation, Snapshot, Result, Input, Name>;
+export function defineDurableEffect<
+	Snapshot,
+	Result,
+	Preparation,
+	Input = Snapshot,
+	const Name extends string = string,
+>(value: unknown): DurableEffect<Preparation, Snapshot, Result, Input, Name> {
+	const definition = value as EffectDefinition<Snapshot, Result, Preparation, Input, Name>;
 	if (
 		typeof definition.name !== "string" ||
 		!definition.name ||
@@ -243,7 +308,8 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			definition.load,
 			definition.create,
 			definition.save,
-			definition.invoke,
+			definition.input,
+			definition.handle,
 			definition.reconcile,
 		].some((callback) => typeof callback !== "function") ||
 		(definition.clock !== undefined && typeof definition.clock !== "function")
@@ -252,7 +318,9 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			"DEFINITION",
 			"Effect storage, callbacks, and timing are required",
 		);
-	const { name, load, create, save, invoke, reconcile, leaseMs } = definition;
+	const { name, load, create, save, input: parse, handle, reconcile, leaseMs } = definition;
+	const invoke = ({ snapshot, ...operation }: EffectOperation<Snapshot>) =>
+		handle({ ...operation, input: snapshot });
 	const retentionMs = definition.maximumIdempotencyAgeMs;
 	const clock = definition.clock ?? Date.now;
 	const prefix = `${name.replaceAll("%", "%25").replaceAll(":", "%3A")}:`;
@@ -330,11 +398,7 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		previous: Row,
 		row: Row,
 		operation?: EffectOperation<Snapshot>,
-		handoff?: (
-			tx: Tx,
-			operation: EffectOperation<Snapshot>,
-			outcome: EffectOutcome<Result>,
-		) => Promise<void>,
+		handoff?: (context: EffectHandoffContext<Preparation, Snapshot, Result>) => Promise<void>,
 	) {
 		Object.freeze(row);
 		if (!Number.isSafeInteger(row.version)) conflict("Effect version is exhausted");
@@ -344,14 +408,18 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		let failed = false;
 		const apply =
 			operation && handoff
-				? (tx: Tx) => {
+				? ({ input }: { input: Preparation }) => {
 						const task = (async () => {
 							if (!open || ++calls !== 1) {
 								failed = true;
 								conflict("Storage must apply handoff exactly once");
 							}
 							try {
-								await handoff(tx, operation, row.outcome as EffectOutcome<Result>);
+								await handoff({
+									input,
+									operation,
+									outcome: row.outcome as EffectOutcome<Result>,
+								});
 							} catch (error) {
 								failed = true;
 								throw error;
@@ -383,51 +451,52 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 		}
 	}
 
-	async function prepare(
-		tx: Tx,
-		input: { readonly id: string; readonly snapshot: Readonly<Snapshot> },
+	async function prepare({
+		input: preparationInput,
 		existingOnly = false,
-		route?: string,
-	) {
-		if (typeof input.id !== "string" || !input.id)
+		route,
+		...operationInput
+	}: EffectInput<Input> & {
+		readonly input: Preparation;
+		readonly existingOnly?: boolean;
+		readonly route?: string;
+	}) {
+		if (typeof operationInput.id !== "string" || !operationInput.id)
 			throw new ContinuantError("INPUT", "Operation identity is required");
-		const digest = await identity(input.id, input.snapshot, route);
-		const existing = await load({ tx, id: input.id });
+		const snapshot = await parse(operationInput.snapshot);
+		const digest = await identity(operationInput.id, snapshot, route);
+		const existing = await load({ input: preparationInput, id: operationInput.id });
 		if (existing !== undefined) {
-			await validate(existing, input.id);
+			await validate(existing, operationInput.id);
 			if (existing.fingerprint !== digest)
 				conflict("Effect identity was reused with different inputs");
 			return;
 		}
 		if (existingOnly) conflict("Completed command has no prepared effect");
 		const row: Row = {
-			id: input.id,
-			snapshot: input.snapshot,
+			id: operationInput.id,
+			snapshot,
 			fingerprint: digest,
 			...(route === undefined ? {} : { route }),
-			idempotencyKey: `${prefix}${input.id}`,
+			idempotencyKey: `${prefix}${operationInput.id}`,
 			version: 0,
 			attempt: 0,
 			state: "prepared",
 			firstAttemptAt: null,
 			leaseUntil: null,
 		};
-		const created = await create({ tx, row: Object.freeze(row) });
+		const created = await create({ input: preparationInput, row: Object.freeze(row) });
 		if (created !== undefined) return verifyWrite(created, row);
-		const concurrent = await load({ tx, id: input.id });
+		const concurrent = await load({ input: preparationInput, id: operationInput.id });
 		if (concurrent === undefined) conflict("Effect creation conflicted");
-		await validate(concurrent, input.id);
+		await validate(concurrent, operationInput.id);
 		if (concurrent.fingerprint !== digest)
 			conflict("Effect identity was reused with different inputs");
 	}
 
 	async function run(
 		id: string,
-		handoff?: (
-			tx: Tx,
-			operation: EffectOperation<Snapshot>,
-			outcome: EffectOutcome<Result>,
-		) => Promise<void>,
+		handoff?: (context: EffectHandoffContext<Preparation, Snapshot, Result>) => Promise<void>,
 		route?: string,
 	) {
 		await requireEffectExecution();
@@ -527,5 +596,36 @@ export function defineDurableEffect<Snapshot, Result, Tx>(
 			? ({ status: "settled", outcome: result } as const)
 			: ({ status: "superseded" } as const);
 	}
-	return Object.freeze({ name, [effectProtocol]: Object.freeze({ prepare, run }) });
+	async function send(command: EffectCommand<Input, Preparation>) {
+		if (typeof command.id !== "string" || !command.id)
+			throw new ContinuantError("INPUT", "Operation identity is required");
+		if ((command.machine !== undefined) === Object.hasOwn(command, "input"))
+			throw new ContinuantError("INPUT", "Supply a machine or direct input, exclusively");
+		if (command.machine !== undefined) {
+			await Promise.resolve(requireEffectExecution());
+			const stored = await load({ id: command.id });
+			if (stored === undefined)
+				throw new ContinuantError("NOT_FOUND", "Effect operation not found");
+			const current = await validate(stored, command.id);
+			if (current.route === undefined) conflict("Effect has no machine binding");
+			const binding = command.machine[machineProtocol].resolveEffect({
+				effect: name,
+				route: current.route,
+			});
+			return run(command.id, binding.apply, current.route);
+		}
+		const snapshot = await parse(command.input);
+		return invoke({
+			id: command.id,
+			snapshot,
+			idempotencyKey: `${prefix}${command.id}`,
+			fingerprint: await identity(command.id, snapshot),
+			firstAttemptAt: time(),
+		});
+	}
+	return Object.freeze({
+		name,
+		send: send as DurableEffect<Preparation, Snapshot, Result, Input, Name>["send"],
+		[effectProtocol]: Object.freeze({ prepare, run }),
+	});
 }

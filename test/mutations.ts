@@ -5,6 +5,57 @@ import { dirname, join, resolve } from "node:path";
 type Mutation = { name: string; file: string; before: string; after: string };
 const mutations: Mutation[] = [
 	{
+		name: "charge the wrong business amount",
+		file: "../skills/continuant/examples/payment.ts",
+		before: "snapshot: { orderId: row.id, amount: row.amount }",
+		after: "snapshot: { orderId: row.id, amount: row.amount + 1 }",
+	},
+	{
+		name: "ignore notification failure in ancestry",
+		file: "lifecycle.ts",
+		before: "for (const callback of frame.successes) await callback();\n\t\t} catch (error) {\n\t\t\tframe.failed = true;",
+		after: "for (const callback of frame.successes) await callback();\n\t\t} catch (error) {\n\t\t\tframe.failed = false;",
+	},
+	{
+		name: "let children bypass pending success hooks",
+		file: "lifecycle.ts",
+		before: "!parent.active && !parent.notifying",
+		after: "!parent.active",
+	},
+
+	{
+		name: "allow backward state edges",
+		file: "machine.ts",
+		before: "if ((sourceRank as number) > (rank(rule.to) as number))",
+		after: "if (false)",
+	},
+	{
+		name: "validate object results by reference",
+		file: "machine.ts",
+		before: "!equalState(Reflect.get(value, stateKey), to)",
+		after: "!Object.is(Reflect.get(value, stateKey), to)",
+	},
+	{
+		name: "treat undefined destinations as missing",
+		file: "machine.ts",
+		before: "if (!edges?.has(event))",
+		after: "if (destination === undefined)",
+	},
+
+	{
+		name: "ignore command input projection",
+		file: "machine.ts",
+		before: "rule.idempotency.input ? await rule.idempotency.input(input) : input",
+		after: "input",
+	},
+	{
+		name: "lose parsed lock input",
+		file: "machine.ts",
+		before: "lock({ input, id: command.id })",
+		after: "lock({ input: undefined as Input, id: command.id })",
+	},
+
+	{
 		name: "skip shared authorization",
 		file: "machine.ts",
 		before: "if (authorize) await authorize(context);",
@@ -14,13 +65,13 @@ const mutations: Mutation[] = [
 	{
 		name: "accept disallowed transitions",
 		file: "machine.ts",
-		before: "if (destination === undefined)",
-		after: "if (false && destination === undefined)",
+		before: "if (!edges?.has(event))",
+		after: "if (false && !edges?.has(event))",
 	},
 	{
 		name: "skip fresh idempotent source check",
 		file: "machine.ts",
-		before: "\t\t\tcheckSource(row, from, command.event, creation);",
+		before: "\t\t\tcheckSource(row, fromRank, command.event, creation);",
 		after: "\t\t\tvoid row;",
 	},
 	{
@@ -50,8 +101,8 @@ const mutations: Mutation[] = [
 	{
 		name: "accept a null state on a loaded replay row",
 		file: "machine.ts",
-		before: "rule.idempotency &&\n\t\t\trow !== undefined &&",
-		after: "rule.idempotency &&\n\t\t\tfrom !== null &&",
+		before: "rule.idempotency && row !== undefined && fromRank === undefined",
+		after: "rule.idempotency && from !== null && fromRank === undefined",
 	},
 	{
 		name: "ignore command fingerprint mismatch",
@@ -62,7 +113,7 @@ const mutations: Mutation[] = [
 	{
 		name: "fall through after completed command handling",
 		file: "machine.ts",
-		before: "return result as Result<Row, StateKey, To[E]>;",
+		before: "return result as unknown as Result<Row, StateKey, To[E]>;",
 		after: "void result;",
 	},
 	{
@@ -110,7 +161,7 @@ const mutations: Mutation[] = [
 	{
 		name: "skip declarative effect preparation",
 		file: "machine.ts",
-		before: "await prepareEffects(rule, context, effects);",
+		before: "await prepareEffects(rule, context);",
 		after: "void 0;",
 	},
 	{
@@ -164,13 +215,13 @@ const mutations: Mutation[] = [
 	{
 		name: "accept an incorrect saved destination",
 		file: "machine.ts",
-		before: "Reflect.get(value, stateKey) !== to",
+		before: "!equalState(Reflect.get(value, stateKey), to)",
 		after: "false",
 	},
 	{
 		name: "skip audit persistence",
 		file: "machine.ts",
-		before: "await audit({ tx, entry });",
+		before: "await audit({ input, entry });",
 		after: "void entry;",
 	},
 	{
@@ -194,8 +245,8 @@ const mutations: Mutation[] = [
 	{
 		name: "recreate missing effects on command replay",
 		file: "machine.ts",
-		before: "prepare(context.tx, input as never, replay, route)",
-		after: "prepare(context.tx, input as never, false, route)",
+		before: "existingOnly: replay,",
+		after: "existingOnly: false,",
 	},
 	{
 		name: "skip effect input conflict detection",
@@ -302,14 +353,38 @@ const mutations: Mutation[] = [
 	{
 		name: "skip the configured destination command",
 		file: "machine.ts",
-		before: "if (target) await target.send(storage, command);",
-		after: "if (target) void command;",
+		before: "await result.machine.send(command as never);",
+		after: "void command;",
 	},
 	{
 		name: "dispatch through a different stored route",
 		file: "effects.ts",
 		before: "if (current.route !== route)",
 		after: "if (false)",
+	},
+	{
+		name: "skip direct input validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(command.input);",
+		after: "const snapshot = command.input as unknown as Snapshot;",
+	},
+	{
+		name: "accept a foreign machine binding",
+		file: "machine.ts",
+		before: "binding.effect.name !== effect || expected !== route",
+		after: "binding.effect.name !== effect",
+	},
+	{
+		name: "skip transactional effect validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(operationInput.snapshot);",
+		after: "const snapshot = operationInput.snapshot as unknown as Snapshot;",
+	},
+	{
+		name: "do not await direct validation",
+		file: "effects.ts",
+		before: "const snapshot = await parse(command.input);",
+		after: "const snapshot = parse(command.input) as unknown as Snapshot;",
 	},
 ];
 
@@ -345,7 +420,7 @@ async function run(bail = false) {
 }
 
 try {
-	for (const path of ["src", "test", "package.json", "tsconfig.json"]) {
+	for (const path of ["src", "test", "examples", "skills", "package.json", "tsconfig.json"]) {
 		await cp(join(root, path), join(scratch, path), { recursive: true });
 	}
 	const baseline = await run();

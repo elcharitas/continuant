@@ -1,0 +1,16 @@
+bun test v1.4.4 (38afee6c8)
+
+.check/replay-probes.test.ts:
+(pass) authorizedDebitCredit [5.08ms]
+(pass) ownerAuthorization [0.66ms]
+(pass) completedRetry [0.49ms]
+(pass) invalidTransfer [1.29ms]
+(pass) missingAccount [0.63ms]
+(pass) rollbackSuppressedCredit [0.38ms]
+(pass) authorizedBalance [0.48ms]
+(pass) retryAfterDepletion [0.34ms]
+
+ 8 pass
+ 0 fail
+ 40 expect() calls
+Ran 8 tests across 1 file. [17.00ms]

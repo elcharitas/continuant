@@ -28,7 +28,6 @@ export type {
 	QueryEnsuresContext,
 	Rule,
 	SaveContext,
-	StandardSchema,
 	TransitionSuccessContext,
 } from "./machine.js";
-export { defineMachine } from "./machine.js";
+export { absent, defineMachine, defineQuery } from "./machine.js";

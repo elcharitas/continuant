@@ -62,42 +62,78 @@ export type EffectExecution<Result> =
 	  };
 
 /**
- * Opaque effect handle returned by defineDurableEffect.
- * Declare this handle on machine events; execution methods are private.
+ * Application input and confirmed provider outcome for atomic result routing.
  */
-export type DurableEffect<Tx, Snapshot, Result = unknown> = {
-	/**
-	 * Stable configured effect name, available without execution methods.
-	 */
+export type EffectHandoffContext<Preparation, Snapshot, Result> = {
+	readonly input: Preparation;
+	readonly operation: EffectOperation<Snapshot>;
+	readonly outcome: EffectOutcome<Result>;
+};
+export type EffectMachine<Preparation> = {
 	readonly name: string;
+	readonly [machineProtocol]: {
+		readonly resolveEffect: (context: { effect: string; route: string }) => {
+			readonly apply?: (
+				context: EffectHandoffContext<Preparation, unknown, unknown>,
+			) => Promise<void>;
+		};
+	};
+};
+export type EffectCommand<Input, Preparation> =
+	| { readonly id: string; readonly machine: EffectMachine<Preparation>; readonly input?: never }
+	| { readonly id: string; readonly input: Input; readonly machine?: never };
+
+/**
+ * Named effect with machine-backed recovery and direct invocation.
+ * Supply a declaring machine for guarantees, or explicit input to invoke directly.
+ */
+export type DurableEffect<
+	Preparation,
+	Snapshot,
+	Result = unknown,
+	Input = Snapshot,
+	Name extends string = string,
+> = {
+	readonly name: Name;
+	readonly send: {
+		(command: {
+			readonly id: string;
+			readonly machine: EffectMachine<Preparation>;
+			readonly input?: never;
+		}): Promise<EffectExecution<Result>>;
+		(command: {
+			readonly id: string;
+			readonly input: Input;
+			readonly machine?: never;
+		}): Promise<EffectOutcome<Result>>;
+	};
 	readonly [effectProtocol]: {
 		readonly prepare: (
-			tx: Tx,
-			input: EffectInput<Snapshot>,
-			existingOnly?: boolean,
-			route?: string,
+			context: EffectInput<Input> & {
+				readonly input: Preparation;
+				readonly existingOnly?: boolean;
+				readonly route?: string;
+			},
 		) => Promise<void>;
 		readonly run: (
 			id: string,
 			handoff?: (
-				tx: Tx,
-				operation: EffectOperation<Snapshot>,
-				outcome: EffectOutcome<Result>,
+				context: EffectHandoffContext<Preparation, Snapshot, Result>,
 			) => Promise<void>,
 			route?: string,
 		) => Promise<EffectExecution<Result>>;
 	};
 };
-
-export type EffectHandle<Tx = never> = {
+export type EffectHandle<Preparation = never> = {
 	readonly name: string;
 	readonly [effectProtocol]: {
-		readonly prepare: (
-			tx: Tx,
-			input: never,
-			existingOnly?: boolean,
-			route?: string,
-		) => Promise<void>;
+		readonly prepare: (context: {
+			readonly input: Preparation;
+			readonly id: string;
+			readonly snapshot: never;
+			readonly existingOnly?: boolean;
+			readonly route?: string;
+		}) => Promise<void>;
 		readonly run: (
 			id: string,
 			handoff?: never,
@@ -106,23 +142,19 @@ export type EffectHandle<Tx = never> = {
 	};
 };
 export type EffectSnapshot<Effect> = Effect extends {
-	readonly [effectProtocol]: {
-		readonly prepare: (
-			tx: never,
-			input: EffectInput<infer Snapshot>,
-			...args: never[]
-		) => unknown;
-	};
+	readonly [effectProtocol]: { readonly prepare: (context: infer Context) => unknown };
 }
-	? Snapshot
+	? Context extends { readonly snapshot: infer Snapshot }
+		? Snapshot
+		: never
 	: never;
 // Missing effect lists must not force every event into one array type.
 export type EffectDeclarations = Record<string, unknown>;
-export type EffectBinding<Context, Tx> = {
+export type EffectBinding<Context, Preparation> = {
 	/**
 	 * Durable effect handle to prepare for this machine event.
 	 */
-	readonly effect: EffectHandle<Tx>;
+	readonly effect: EffectHandle<Preparation>;
 	readonly onResult?: unknown;
 	/**
 	 * Build stable operation identity and inputs from saved transition facts.
@@ -130,16 +162,21 @@ export type EffectBinding<Context, Tx> = {
 	 */
 	readonly input: (context: Context) => Awaitable<EffectInput<unknown>>;
 };
-export type RuntimeEffectBinding<Context, Tx> = Omit<EffectBinding<Context, Tx>, "onResult"> & {
+export type RuntimeEffectBinding<Context, Preparation> = Omit<
+	EffectBinding<Context, Preparation>,
+	"onResult"
+> & {
 	readonly onResult?: {
-		readonly machine?: MachineHandle<Tx>;
-		readonly command: (context: EffectResultContext<unknown, unknown>) => Awaitable<never>;
+		readonly machine?: MachineHandle;
+		readonly command: (
+			context: EffectResultContext<unknown, unknown, Preparation>,
+		) => Awaitable<object>;
 	};
 };
-type MachineHandle<Tx> = {
-	readonly [machineProtocol]: object;
+type MachineHandle = {
+	readonly [machineProtocol]: { readonly command?: unknown };
 	readonly name: string;
-	readonly send: (tx: Tx, command: never) => Promise<unknown>;
+	readonly send: (command: never) => Promise<unknown>;
 };
 type MachineCommand<Target> = Target extends {
 	readonly [machineProtocol]: { readonly command?: infer Command };
@@ -148,9 +185,11 @@ type MachineCommand<Target> = Target extends {
 	: never;
 /**
  * Provider identity, original snapshot, and confirmed outcome for routing.
- * Storage is kept private; Continuant sends the returned command.
+ * Continuant sends the complete command returned by the callback.
  */
-export type EffectResultContext<Snapshot, Result> = {
+export type EffectResultContext<Snapshot, Result, Input = unknown> = {
+	/** Fresh application input supplied by the accepted effect save. */
+	readonly input: Input;
 	/**
 	 * Stable execution identity and original provider inputs.
 	 */
@@ -167,39 +206,60 @@ type EffectResult<Effect> = Effect extends {
 }
 	? Result
 	: never;
-type ResultRoute<Effect, Current, Tx, Target> =
+type EffectOutput<Effect> = Effect extends {
+	readonly [effectProtocol]: {
+		readonly run: (
+			id: string,
+			handoff?: (context: infer Context) => Promise<void>,
+			...args: never[]
+		) => unknown;
+	};
+}
+	? Context extends { readonly operation: EffectOperation<infer Output> }
+		? Output
+		: never
+	: never;
+type ResultRoute<Effect, Current, Preparation, Target> =
 	| {
 			/**
 			 * Omitted to route to the declaring machine.
 			 */
 			readonly machine?: undefined;
 			/**
-			 * Build a command for the declaring machine without a storage context.
+			 * Build a complete command for the declaring machine.
 			 * @param context Stable operation and confirmed provider outcome.
 			 */
 			readonly command: (
-				context: EffectResultContext<EffectSnapshot<Effect>, EffectResult<Effect>>,
+				context: EffectResultContext<
+					EffectOutput<Effect>,
+					EffectResult<Effect>,
+					Preparation
+				>,
 			) => Awaitable<Current>;
 	  }
 	| {
 			/**
 			 * Destination machine accepting the settlement storage context.
 			 */
-			readonly machine: Target & MachineHandle<Tx>;
+			readonly machine: Target & MachineHandle;
 			/**
-			 * Build a command for the selected machine without a storage context.
+			 * Build a complete command for the selected machine.
 			 * @param context Stable operation and confirmed provider outcome.
 			 */
 			readonly command: (
-				context: EffectResultContext<EffectSnapshot<Effect>, EffectResult<Effect>>,
+				context: EffectResultContext<
+					EffectOutput<Effect>,
+					EffectResult<Effect>,
+					Preparation
+				>,
 			) => Awaitable<MachineCommand<Target>>;
 	  };
-export type BoundEffects<Declarations, Context, Tx, Current, Targets> = {
+export type BoundEffects<Declarations, Context, Preparation, Current, Targets> = {
 	readonly [Index in keyof Declarations]: {
 		/**
 		 * Durable effect handle to prepare for this machine event.
 		 */
-		readonly effect: Declarations[Index] & EffectHandle<Tx>;
+		readonly effect: Declarations[Index] & EffectHandle<Preparation>;
 		/**
 		 * Build stable operation identity and inputs from saved transition facts.
 		 * @param context Saved destination row and full transition context.
@@ -213,7 +273,7 @@ export type BoundEffects<Declarations, Context, Tx, Current, Targets> = {
 		readonly onResult?: ResultRoute<
 			Declarations[Index],
 			Current,
-			Tx,
+			Preparation,
 			Index extends keyof Targets ? Targets[Index] : unknown
 		>;
 	};
@@ -242,3 +302,13 @@ export type EffectDispatchResult = EffectExecution<unknown> &
 		 */
 		readonly id: string;
 	}>;
+
+export type EffectNames<Effects extends EffectDeclarations> = [keyof Effects] extends [never]
+	? string
+	: {
+			[Event in keyof Effects]: Effects[Event] extends readonly (infer Effect)[]
+				? Effect extends { readonly name: infer Name extends string }
+					? Name
+					: never
+				: never;
+		}[keyof Effects];
